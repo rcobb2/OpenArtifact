@@ -223,7 +223,13 @@ const proxy = http.createServer((req, res) => {
   const p = url.pathname;
 
   // --- fake Dex: real discovery + real JWKS, so MCP verification is genuine
-  if (p === '/dex/.well-known/openid-configuration') {
+  //
+  // Served at all three URLs an MCP client tries for a path-bearing issuer,
+  // mirroring the routes in deploy/Caddyfile. Dex itself only answers the
+  // third; the first two are the shim.
+  if (p === '/dex/.well-known/openid-configuration'
+   || p === '/.well-known/oauth-authorization-server/dex'
+   || p === '/.well-known/openid-configuration/dex') {
     return sendJson(res, 200, {
       issuer: ISSUER,
       jwks_uri: `${ISSUER}/keys`,

@@ -65,8 +65,19 @@ function startFakeDex() {
   return new Promise((resolve) => {
     const s = http.createServer((req, res) => {
       const send = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
-      if (req.url === '/dex/.well-known/openid-configuration') {
-        return send({ issuer: ISSUER, jwks_uri: `${ISSUER}/keys` });
+      // All three URLs an MCP client tries for a path-bearing issuer. Dex
+      // itself answers only the last; deploy/Caddyfile shims the other two.
+      if (req.url === '/dex/.well-known/openid-configuration'
+       || req.url === '/.well-known/oauth-authorization-server/dex'
+       || req.url === '/.well-known/openid-configuration/dex') {
+        return send({
+          issuer: ISSUER,
+          jwks_uri: `${ISSUER}/keys`,
+          authorization_endpoint: `${ISSUER}/auth`,
+          token_endpoint: `${ISSUER}/token`,
+          response_types_supported: ['code'],
+          id_token_signing_alg_values_supported: ['RS256'],
+        });
       }
       if (req.url === '/dex/keys') return send({ keys: [jwk] });
       res.writeHead(404).end();
@@ -592,6 +603,34 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const b = await r.json();
       check('serves RFC 9728 protected-resource metadata', r.status === 200);
       check('points at the Dex issuer', b.authorization_servers?.[0] === ISSUER, JSON.stringify(b));
+    }
+
+    console.log('\nAuthorization-server discovery chain');
+    {
+      // An MCP client walks these three URLs in order for a path-bearing
+      // issuer. Dex only answers the third; deploy/Caddyfile shims the first
+      // two. This asserts the chain a real client actually follows.
+      const base = `http://localhost:${PORTS.dex}`;
+      const urls = [
+        '/.well-known/oauth-authorization-server/dex',
+        '/.well-known/openid-configuration/dex',
+        '/dex/.well-known/openid-configuration',
+      ];
+      let first = null;
+      for (const u of urls) {
+        const r = await fetch(base + u);
+        const ok = r.status === 200;
+        check(`${u} answers`, ok, `HTTP ${r.status}`);
+        if (!ok) continue;
+        const meta = await r.json().catch(() => ({}));
+        // The spec says a client MUST reject metadata whose issuer differs
+        // from the one it built the URL from.
+        check(`  issuer matches ${ISSUER}`, meta.issuer === ISSUER, `got ${meta.issuer}`);
+        check('  advertises a jwks_uri', !!meta.jwks_uri, JSON.stringify(meta));
+        first = first || JSON.stringify(meta);
+      }
+      const last = await (await fetch(base + urls[2])).json();
+      check('all three serve the same document', JSON.stringify(last) === first);
     }
 
     console.log('\nIdentity');
