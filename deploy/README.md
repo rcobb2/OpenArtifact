@@ -115,6 +115,12 @@ opaque error without it. Put it in the pilot onboarding note.
 
 ## Things that look wrong but aren't
 
+**Three well-known routes for one metadata document.** A path-bearing issuer makes an MCP client
+try `/.well-known/oauth-authorization-server/dex`, then `/.well-known/openid-configuration/dex`,
+then `/dex/.well-known/openid-configuration`. Dex serves only the last. The first two are shimmed
+in the `Caddyfile`, because without them they hit the catch-all and return a sign-in redirect,
+which can fail Claude's discovery before it reaches the URL that works.
+
 **`handle /dex*`, not `handle_path`.** Dex derives its endpoint paths from the path component of
 its `issuer`, so it really does serve at `/dex/...` and needs the prefix intact. Stripping it
 breaks discovery.
@@ -140,6 +146,7 @@ these lines.
 |---|---|
 | `invalid client` on any sign-in | `env_file: .env` missing from the dex service, or a blank secret in `.env` |
 | 404 on `/dex/.well-known/openid-configuration` | the `/dex` prefix is being stripped — use `handle`, not `handle_path` |
+| Claude can't complete the connector OAuth flow | check all three well-known URLs above return 200 with `"issuer": "https://<FOUNDRY_HOST>/dex"`; a sign-in redirect on the first two means the shim routes are missing or ordered after the catch-all |
 | oauth2-proxy exits with a discovery/timeout error | the caddy network alias is missing, or DNS for `FOUNDRY_HOST` does not resolve yet |
 | Redirect loop at sign-in | `OAUTH2_PROXY_REVERSE_PROXY` not `true`, so redirect URLs are built as `http://` |
 | Entra sign-in succeeds, then "unauthorized domain" | no `@colgate.edu` email claim — add the `email`/`upn` optional claims |

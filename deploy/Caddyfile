@@ -44,6 +44,34 @@
 		reverse_proxy dex:5556
 	}
 
+	# ---------------------------------------------------------------------
+	# Authorization-server metadata, where an MCP client looks for it.
+	#
+	# Our Dex issuer has a path (https://HOST/dex). The MCP spec makes a client
+	# try three URLs IN THIS ORDER before giving up:
+	#
+	#   1. /.well-known/oauth-authorization-server/dex   (RFC 8414, path-inserted)
+	#   2. /.well-known/openid-configuration/dex         (OIDC, path-inserted)
+	#   3. /dex/.well-known/openid-configuration         (OIDC, path-appended)
+	#
+	# Dex only serves #3. Without the two routes below, #1 and #2 fall through
+	# to the catch-all and come back as an oauth2-proxy sign-in redirect — HTML,
+	# not a 404 — so a client can fail discovery outright instead of falling
+	# through to #3. Serve Dex's own document at all three.
+	#
+	# Dex's OIDC document is a superset of RFC 8414 metadata, and its `issuer`
+	# is https://HOST/dex either way, which is what the client validates against.
+	# ---------------------------------------------------------------------
+	handle /.well-known/oauth-authorization-server/dex {
+		rewrite * /dex/.well-known/openid-configuration
+		reverse_proxy dex:5556
+	}
+
+	handle /.well-known/openid-configuration/dex {
+		rewrite * /dex/.well-known/openid-configuration
+		reverse_proxy dex:5556
+	}
+
 	# Remote MCP endpoint for Claude for Enterprise. Authenticated by the MCP
 	# server itself (Dex-issued bearer JWT), so it does not pass through
 	# oauth2-proxy — Claude is an API client, not a browser with a session.

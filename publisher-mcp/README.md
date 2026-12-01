@@ -43,6 +43,25 @@ and stored encrypted (`tokens.js`). Two reasons it cannot be folded into the fir
 A 401 from `/mcp` carries `WWW-Authenticate` with `resource_metadata`, which is how Claude
 discovers where to authenticate.
 
+### The discovery chain
+
+Our Dex issuer has a path (`https://HOST/dex`), and for a path-bearing issuer the MCP spec makes a
+client try three URLs **in this order**:
+
+| # | URL | Served by |
+|---|---|---|
+| 1 | `/.well-known/oauth-authorization-server/dex` | Caddy shim |
+| 2 | `/.well-known/openid-configuration/dex` | Caddy shim |
+| 3 | `/dex/.well-known/openid-configuration` | Dex itself |
+
+Dex only answers #3. Without the shims in `deploy/Caddyfile`, #1 and #2 fall through to the
+catch-all route and return an oauth2-proxy **sign-in redirect** — HTML, not a 404 — so a client can
+fail discovery outright rather than falling through to #3. All three serve Dex's own document,
+whose `issuer` is `https://HOST/dex`; the spec requires the client to reject metadata whose issuer
+doesn't match the URL it was built from, so that has to line up.
+
+`node test.js` walks all three and checks the issuer on each.
+
 ## Tools
 
 **`publish_to_colgate_foundry`** — takes `title`, `description`, `runtime`, `scopes`, `files`, and
