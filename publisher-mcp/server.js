@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject, enableEmbedding, buildPowerAppsBundle } = require('./deploy.js');
-const { discoverProjects, searchDrive, GoogleError } = require('./google.js');
+const { discoverProjects, searchDrive, readDoc, readSheet, readSlides, GoogleError } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -59,6 +59,11 @@ const SCOPE_TIERS = {
   creator: ['openid', 'email', `${G}drive.metadata.readonly`,
     `${G}script.projects`, `${G}script.deployments`],
 };
+/**
+ * Optional connector for the Studio agent: read the contents of Docs, Sheets
+ * and Slides the person can open. Asked for only when they connect it.
+ */
+const DOCS_SCOPES = [`${G}drive.readonly`, `${G}spreadsheets.readonly`, `${G}presentations.readonly`];
 const CAN_DISCOVER = [`${G}drive.metadata.readonly`];
 const CAN_PUBLISH = [`${G}script.projects`, `${G}script.deployments`];
 
@@ -68,6 +73,18 @@ const hasScopes = (email, needed) => {
 };
 /** The tier to ask for when linking: never downgrade someone who can publish. */
 const linkTier = (email, wanted) => (wanted === 'creator' || hasScopes(email, CAN_PUBLISH) ? 'creator' : 'viewer');
+/**
+ * Everything to request on a link. Each consent replaces the stored token, so
+ * it re-asks for whatever the person already granted plus what they asked to
+ * add, never less. (No include_granted_scopes: see handleGoogleLink.)
+ */
+function linkScopes(email, tier, connect) {
+  const scopes = new Set(SCOPE_TIERS[tier]);
+  if (connect === 'docs' || hasScopes(email, DOCS_SCOPES)) DOCS_SCOPES.forEach((sc) => scopes.add(sc));
+  return [...scopes];
+}
+/** Only same-site paths may be returned to after linking. */
+const safeReturn = (r) => (typeof r === 'string' && /^\/(?!\/)[\w\-./?#=&%]*$/.test(r) ? r : null);
 
 const RUNTIMES = new Set(['apps-script', 'power-apps', 'static-preview']);
 
@@ -465,13 +482,15 @@ async function handleGoogleLink(req, res, url, p) {
 
   if (p === '/link/google') {
     const tier = linkTier(email, url.searchParams.get('tier'));
+    const scopes = linkScopes(email, tier, url.searchParams.get('connect'));
+    const returnTo = safeReturn(url.searchParams.get('return'));
     const state = crypto.randomBytes(16).toString('hex');
-    linkStates.set(state, { email, tier, expires: Date.now() + 10 * 60_000 });
+    linkStates.set(state, { email, tier, returnTo, expires: Date.now() + 10 * 60_000 });
     const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     auth.searchParams.set('client_id', GOOGLE_CLIENT_ID);
     auth.searchParams.set('redirect_uri', `${PUBLIC_BASE}/link/google/callback`);
     auth.searchParams.set('response_type', 'code');
-    auth.searchParams.set('scope', SCOPE_TIERS[tier].join(' '));
+    auth.searchParams.set('scope', scopes.join(' '));
     // offline + consent is what actually yields a refresh token; without
     // prompt=consent Google omits it on re-authorization.
     auth.searchParams.set('access_type', 'offline');
@@ -514,8 +533,8 @@ async function handleGoogleLink(req, res, url, p) {
   }
   discoveryCache.delete(email);
 
-  if (entry.tier !== 'creator') {
-    res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
+  if (entry.returnTo || entry.tier !== 'creator') {
+    res.writeHead(302, { Location: entry.returnTo || '/', 'Cache-Control': 'no-store' });
     return res.end();
   }
   return html(res, 200, page('Google account linked',
@@ -528,6 +547,25 @@ async function handleGoogleLink(req, res, url, p) {
 }
 
 // ------------------------------------------------------------------- studio
+function studioGoogle() {
+  const token = (email, needed) => (hasScopes(email, needed)
+    ? tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET })
+    : Promise.resolve(null));
+  return {
+    hasDocs: (email) => hasScopes(email, DOCS_SCOPES),
+    connectDocsUrl: (email, ret) =>
+      `/link/google?tier=${linkTier(email)}&connect=docs${ret ? `&return=${encodeURIComponent(ret)}` : ''}`,
+    async search(email, query, opts = {}) {
+      const contents = hasScopes(email, DOCS_SCOPES);
+      const t = await token(email, CAN_DISCOVER);
+      return t ? searchDrive(t, query, { ...opts, contents }) : null;
+    },
+    async readDoc(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readDoc(t, ref) : null; },
+    async readSheet(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheet(t, ref, range) : null; },
+    async readSlides(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readSlides(t, ref) : null; },
+  };
+}
+
 const STUDIO_HTML = path.join(__dirname, 'studio.html');
 const handleStudio = createStudio({
   json, readBody,
@@ -537,13 +575,10 @@ const handleStudio = createStudio({
   },
   // Read per request in demo/dev so edits show up; it is small.
   studioPage: () => fs.readFileSync(STUDIO_HTML, 'utf8'),
-  // Drive search for the agent, as the build's owner. null when they have not
-  // granted the Drive metadata scope.
-  googleSearch: async (email, query) => {
-    if (!hasScopes(email, CAN_DISCOVER)) return null;
-    const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
-    return token ? searchDrive(token, query) : null;
-  },
+  // Google reads for the agent, as the build's owner. Each returns null when
+  // the person has not granted what it needs, so the agent can say how to
+  // connect instead of failing.
+  google: studioGoogle(),
   // Where the agent harness reaches the Studio tools.
   mcpBase: (process.env.STUDIO_MCP_BASE || `${PUBLIC_BASE}/studio-mcp`).replace(/\/$/, ''),
 });

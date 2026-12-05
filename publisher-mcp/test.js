@@ -121,6 +121,9 @@ const DEPLOYMENTS = {
   [PROJ.plain]: [HEAD, webApp(4, 'd7', 'DOMAIN', 'USER_ACCESSING')],
 };
 const googleCalls = [];
+const DOC_ID = 'docAAAAAAAAAAAAAAAAAAAAAA';
+const SHEET_ID = 'sheetAAAAAAAAAAAAAAAAAAAA';
+const SLIDES_ID = 'slidesAAAAAAAAAAAAAAAAAAA';
 
 function startFakeGoogle() {
   return new Promise((resolve) => {
@@ -132,10 +135,41 @@ function startFakeGoogle() {
       const url = new URL(req.url, 'http://x');
       googleCalls.push({ method: req.method, path: url.pathname, search: url.search, body });
       if (url.pathname === '/token') {
-        const rt = new URLSearchParams(body).get('refresh_token');
-        return send(200, { access_token: `at-${rt}`, expires_in: 3600 });
+        const f = new URLSearchParams(body);
+        if (f.get('grant_type') === 'authorization_code') {
+          return send(200, { access_token: 'at-new', refresh_token: 'rt-new', expires_in: 3600, scope: 'openid email' });
+        }
+        return send(200, { access_token: `at-${f.get('refresh_token')}`, expires_in: 3600 });
       }
       if (url.pathname === '/drive/files') return send(200, { files: DRIVE_FILES });
+      if (url.pathname === `/drive/files/${DOC_ID}`) {
+        return send(200, { name: 'Team Handbook', mimeType: 'application/vnd.google-apps.document', webViewLink: 'https://docs.google.com/document/d/x/edit' });
+      }
+      if (url.pathname === `/drive/files/${DOC_ID}/export`) {
+        res.writeHead(200, { 'Content-Type': 'text/markdown' });
+        return res.end('# Team Handbook\n\nOffice hours are posted weekly.');
+      }
+      if (url.pathname === `/sheets/spreadsheets/${SHEET_ID}`) {
+        return send(200, { properties: { title: 'Team Schedule' }, spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/s/edit',
+          sheets: [{ properties: { title: 'Shifts', gridProperties: { rowCount: 215, columnCount: 5 } } },
+            { properties: { title: "People's list", gridProperties: { rowCount: 32, columnCount: 3 } } }] });
+      }
+      if (url.pathname === `/sheets/spreadsheets/${SHEET_ID}/values:batchGet`) {
+        googleCalls.push({ method: 'GET', path: 'batchGet', search: url.search, body: '' });
+        return send(200, { valueRanges: [
+          { values: [['Date', 'Name', 'Role', 'Start', 'End'], ['2026-12-07', 'Ana', 'Desk', '9:00', '12:00']] },
+          { values: [['Name', 'Email', 'Phone'], ['Ana', 'ana@colgate.edu', 'x1234']] }] });
+      }
+      if (url.pathname.startsWith(`/sheets/spreadsheets/${SHEET_ID}/values/`)) {
+        const many = Array.from({ length: 600 }, (_, i) => [`r${i}`]);
+        return send(200, { values: many });
+      }
+      if (url.pathname === `/slides/presentations/${SLIDES_ID}`) {
+        const t = (x) => ({ shape: { text: { textElements: [{ textRun: { content: x } }] } } });
+        return send(200, { title: 'Orientation', presentationId: SLIDES_ID, slides: [
+          { pageElements: [t('Welcome'), t('Agenda for the day')], slideProperties: { notesPage: { pageElements: [t('Smile')] } } },
+          { pageElements: [t('Questions?')] }] });
+      }
       const m = url.pathname.match(/^\/script\/projects\/([^/]+)(\/.*)?$/);
       if (!m) return send(404, { error: { message: 'no route' } });
       const [, id, rest = ''] = m;
@@ -216,6 +250,11 @@ function startFakeHarness() {
       turn.tools = (list.result?.tools || []).map((t) => t.name);
       turn.serverName = init.result?.serverInfo?.name;
       sse('text', { delta: 'Working on it. ' });
+      if (/with data/.test(turn.prompt)) {
+        sse('tool_start', { id: 't0', name: 'foundry_read_sheet' });
+        turn.sheet = (await rpc(turn.mcp_url, 'tools/call', { name: 'read_sheet', arguments: { file: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit` } }, 9)).result;
+        sse('tool_end', { id: 't0', ok: !turn.sheet?.isError });
+      }
       sse('tool_start', { id: 't1', name: 'foundry_search_drive' });
       sse('tool_input', { id: 't1', input: { query: 'Budget' } });
       turn.search = (await rpc(turn.mcp_url, 'tools/call', { name: 'search_drive', arguments: { query: 'Budget' } }, 3)).result;
@@ -336,9 +375,13 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     GOOGLE_TOKEN_URL: `http://localhost:${PORTS.google}/token`,
     GOOGLE_DRIVE_API: `http://localhost:${PORTS.google}/drive`,
     GOOGLE_SCRIPT_API: `http://localhost:${PORTS.google}/script`,
+    GOOGLE_SHEETS_API: `http://localhost:${PORTS.google}/sheets`,
+    GOOGLE_SLIDES_API: `http://localhost:${PORTS.google}/slides`,
     STUDIO_MODEL: 'openai/fake', STUDIO_AGENT_URL: `http://localhost:${PORTS.harness}/v1/agent`,
   }, __dirname);
-  seedLink(path.join(tmp, 'mcp-agent'), tokenKey, 'erin@colgate.edu', CREATOR);
+  const DOCS = `${G}drive.readonly ${G}spreadsheets.readonly ${G}presentations.readonly`;
+  seedLink(path.join(tmp, 'mcp-agent'), tokenKey, 'erin@colgate.edu', `${CREATOR} ${DOCS}`);
+  seedLink(path.join(tmp, 'mcp-agent'), tokenKey, 'dana@colgate.edu', VIEWER);
 
   const cleanup = () => {
     agentProc.kill(); harness.close();
@@ -689,7 +732,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         turn.build_id === id && /write_artifact/.test(turn.system)
         && new RegExp(`^http://localhost:${PORTS.agentMcp}/studio-mcp/[A-Za-z0-9_-]{32}$`).test(turn.mcp_url), JSON.stringify({ ...turn, system: '…' }));
       check('the tool server offers exactly the Studio tools',
-        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive"]');
+        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive","read_sheet","read_doc","read_slides"]', JSON.stringify(turn.tools));
       check('search_drive returns the owner\'s Drive files', /Ready app|Draft/.test(turn.search?.content?.[0]?.text || ''), JSON.stringify(turn.search));
       check('a write that breaks a rule tells the agent what to fix',
         /cannot be published/.test(turn.bad?.content?.[0]?.text || '') && /evil\.example/.test(turn.bad.content[0].text));
@@ -710,6 +753,67 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('a wrong ticket is refused', bad.status === 401);
       const r2 = await agentAs('hank@colgate.edu', `/studio/api/projects/${id}`);
       check('the build is still private to its owner', r2.status === 404);
+
+      // Reading file contents through the same ticketed tools.
+      const call = async (url, name, args) => (await (await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      })).json()).result;
+      const parse = (r) => { try { return JSON.parse(r.content[0].text); } catch { return null; } };
+      const sheet = parse(await call(turn.mcp_url, 'read_sheet', { file: SHEET_ID }));
+      check('read_sheet without a range shows each tab\'s headers and first rows',
+        sheet?.name === 'Team Schedule' && sheet.tabs.length === 2 && sheet.tabs[0].headers[1] === 'Name'
+        && sheet.tabs[0].first_rows.length === 1 && sheet.tabs[0].rows_in_grid === 215, JSON.stringify(sheet));
+      const batch = googleCalls.filter((c) => c.path === 'batchGet').at(-1);
+      check('tab names with quotes are escaped in ranges', /People''s%20list|People%27%27s/.test(batch?.search || ''), batch?.search);
+      const ranged = parse(await call(turn.mcp_url, 'read_sheet', { file: SHEET_ID, range: "'Shifts'!A1:E600" }));
+      check('a ranged read is capped at 500 rows, with a note', ranged?.rows.length === 500 && /500 of 600/.test(ranged.note || ''));
+      const doc = parse(await call(turn.mcp_url, 'read_doc', { file: `https://docs.google.com/document/d/${DOC_ID}/edit` }));
+      check('read_doc returns Markdown from a link', doc?.name === 'Team Handbook' && /# Team Handbook/.test(doc.text));
+      const deck = parse(await call(turn.mcp_url, 'read_slides', { file: SLIDES_ID }));
+      check('read_slides returns each slide\'s text and notes',
+        deck?.slides.length === 2 && /Agenda/.test(deck.slides[0].text) && deck.slides[0].notes === 'Smile', JSON.stringify(deck));
+      const notDoc = await call(turn.mcp_url, 'read_doc', { file: SHEET_ID });
+      check('read_doc on a non-Doc says so', notDoc.isError === true);
+
+      // A build from someone without the Docs connector.
+      const { id: danaId } = await (await agentAs('dana@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      const dt = await studioTurn('dana@colgate.edu', danaId, 'A page with data from my sheet', PORTS.agentMcp);
+      const dturn = harnessTurns.at(-1);
+      check('without the Docs connector, a read explains how to connect',
+        dturn.sheet?.isError === true && /Connect Google Docs/.test(dturn.sheet.content[0].text));
+      const connect = dt.events.find((e) => e.event === 'connect')?.data;
+      check('and the browser gets a connect link that returns to the build',
+        connect?.what === 'docs' && connect.url.includes('connect=docs')
+        && connect.url.includes(encodeURIComponent(`/studio#${danaId}`)), JSON.stringify(connect));
+
+      // A build that read real data must be confirmed before saving.
+      const { id: dataId } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      const et = await studioTurn('erin@colgate.edu', dataId, 'A schedule page with data from my sheet', PORTS.agentMcp);
+      const ev = et.events.filter((e) => e.event === 'version').at(-1)?.data;
+      check('a version built from a file lists it as a source', ev?.sources?.[0]?.name === 'Team Schedule', JSON.stringify(ev?.sources));
+      const s1 = await agentAs('erin@colgate.edu', `/studio/api/projects/${dataId}/save`, { method: 'POST', body: '{"version":2}' });
+      check('saving it asks for confirmation first', s1.status === 409 && (await s1.json()).needs_confirm === true);
+      const s2 = await agentAs('erin@colgate.edu', `/studio/api/projects/${dataId}/save`, { method: 'POST', body: '{"version":2,"confirm_data":true}' });
+      check('and saves once confirmed', s2.status === 200);
+    }
+
+    console.log('\nlinking: Docs connector');
+    {
+      const r = await asBrowser('bob@colgate.edu', '/link/google?tier=viewer&connect=docs&return=%2Fstudio%23abc', { redirect: 'manual' });
+      const scope = new URL(r.headers.get('location') || 'http://x').searchParams.get('scope') || '';
+      check('connecting Docs asks for the read scopes on top of the viewer set',
+        /drive\.readonly/.test(scope) && /spreadsheets\.readonly/.test(scope) && /presentations\.readonly/.test(scope)
+        && /drive\.metadata\.readonly/.test(scope), scope);
+      const state = new URL(r.headers.get('location')).searchParams.get('state');
+      const cb = await asBrowser('bob@colgate.edu', `/link/google/callback?state=${state}&code=abc`, { redirect: 'manual' });
+      check('after consent it returns to the build', cb.status === 302 && cb.headers.get('location') === '/studio#abc', `${cb.status} ${cb.headers.get('location')}`);
+      const evil = await asBrowser('bob@colgate.edu', '/link/google?return=%2F%2Fevil.example', { redirect: 'manual' });
+      const st2 = new URL(evil.headers.get('location')).searchParams.get('state');
+      const cb2 = await asBrowser('bob@colgate.edu', `/link/google/callback?state=${st2}&code=abc`, { redirect: 'manual' });
+      check('an off-site return address is ignored', cb2.headers.get('location') === '/', cb2.headers.get('location'));
+      const erinLink = await asBrowser('erin@colgate.edu', '/link/google', { redirect: 'manual' });
+      check('relinking keeps creator access', /script\.projects(?!\.readonly)/.test(new URL(erinLink.headers.get('location')).searchParams.get('scope')));
     }
 
     console.log('\nvalidation');

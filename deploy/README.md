@@ -30,10 +30,13 @@ valid `@colgate.edu` session.
   - `https://<FOUNDRY_HOST>/dex/callback` — sign-in
   - `https://<FOUNDRY_HOST>/link/google/callback` — Apps Script account linking
 - Enable the **Apps Script API** on the project (Library → Apps Script API)
+- Enable the **Sheets, Docs and Slides APIs** too, for the Studio's Docs connector
 - Data Access scopes: `openid`, `email`, `drive.metadata.readonly`, `script.projects`,
-  `script.projects.readonly`, `script.deployments`, `script.deployments.readonly`. Everyone grants
-  the read-only set so the gallery can list the Apps Script projects they own or are shared on
-  (Drive metadata only, never contents); people who publish also grant the two write scopes.
+  `script.projects.readonly`, `script.deployments`, `script.deployments.readonly`,
+  `drive.readonly`, `spreadsheets.readonly`, `presentations.readonly`. Everyone grants the
+  read-only set so the gallery can list the Apps Script projects they own or are shared on (Drive
+  metadata only, never contents); people who publish also grant the two write scopes; people who
+  connect Docs in the Studio grant the last three, so the agent can read their files.
 
 **Microsoft Entra admin center** → App registrations → *New registration*
 

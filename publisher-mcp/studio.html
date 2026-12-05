@@ -80,6 +80,13 @@
   .act.running .i { color: var(--maroon); animation: pulse 1s infinite ease-in-out; }
   .act.done .i { color: var(--ok); }
   .act.failed { color: var(--bad); }
+  .connect { display: inline-flex; margin-top: 8px; }
+  .connbar { display: flex; align-items: center; gap: 8px; padding: 0 12px 2px; font-size: 12px; color: var(--muted); }
+  .connbar .ok { color: var(--ok); }
+  .connbar a { color: var(--maroon); }
+  .databar { display: none; padding: 8px 14px; background: #fff6e5; color: #6b4a00; font-size: 13px; border-bottom: 1px solid #f1d9a6; }
+  .databar.on { display: block; }
+  .databar a { color: inherit; }
   .data-note { font-size: 12px; color: #8a5a00; background: #fff6e5; border: 1px solid #f1d9a6; border-radius: 6px; padding: 3px 8px; margin-top: 6px; display: inline-block; }
   .writing { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--maroon); animation: pulse 1s infinite ease-in-out; }
@@ -149,6 +156,7 @@
 <section id="work">
   <div class="chat" id="chat">
     <div class="msgs" id="msgs"></div>
+    <div class="connbar" id="connbar"></div>
     <form class="composer" id="turnForm">
       <textarea id="turnPrompt" placeholder="Ask for a change…"></textarea>
       <div class="row">
@@ -169,6 +177,7 @@
       <button class="btn primary" id="saveBtn" disabled>Save to gallery</button>
     </div>
     <div class="checkbar" id="checkbar"><ul id="checkList"></ul><button class="btn" id="fixBtn">Fix it</button></div>
+    <div class="databar" id="databar"></div>
     <div class="canvas" id="canvas"></div>
   </div>
 </section>
@@ -255,6 +264,7 @@ async function openProject(id) {
   try { p = await api('/studio/api/projects/' + id); }
   catch { location.hash = ''; return; }
   S.project = p;
+  renderConnectors(p.connectors);
   $('#home').hidden = true;
   $('#work').classList.add('on');
   $('#crumb').textContent = '/ ' + p.title;
@@ -279,6 +289,13 @@ async function openProject(id) {
   const pending = sessionStorage.getItem('studio-pending-' + id);
   if (pending) { sessionStorage.removeItem('studio-pending-' + id); runTurn(pending); }
   else $('#turnPrompt').focus();
+}
+
+function renderConnectors(c) {
+  if (!c) { $('#connbar').innerHTML = ''; return; }
+  $('#connbar').innerHTML = c.docs
+    ? '<span class="ok">\u2713</span> Google Docs, Sheets and Slides connected'
+    : `Google Docs, Sheets and Slides: <a href="${esc(c.connect_docs_url)}">Connect</a> so I can read your files`;
 }
 
 function addMsg(role, text, version = null) {
@@ -316,6 +333,12 @@ function selectVersion(v) {
   const bad = v && v.check && !v.check.ok;
   $('#checkbar').classList.toggle('on', Boolean(bad));
   $('#checkList').innerHTML = bad ? v.check.errors.map((e) => `<li>${esc(e)}</li>`).join('') : '';
+  const src = v?.sources || [];
+  $('#databar').classList.toggle('on', src.length > 0);
+  $('#databar').innerHTML = src.length
+    ? 'Built with data from ' + src.map((x) => x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)).join(', ')
+      + '. Saving to the gallery puts a copy of that data there.'
+    : '';
   renderCanvas();
 }
 
@@ -426,6 +449,12 @@ async function runTurn(prompt) {
         if (event === 'delta') { text += data.text; show(); }
         else if (event === 'tool') { showTool(activity, acts, data); status.lastChild.textContent = 'Working\u2026'; }
         else if (event === 'version') { addVersion(bubble, data); status.lastChild.textContent = 'Checking\u2026'; }
+        else if (event === 'connect' && !bubble.querySelector('.connect')) {
+          const a = document.createElement('a');
+          a.className = 'btn primary connect'; a.href = data.url;
+          a.textContent = data.what === 'docs' ? 'Connect Google Docs, Sheets and Slides' : 'Connect Google';
+          bubble.appendChild(a);
+        }
         else if (event === 'error') throw new Error(data.error);
         else if (event === 'done') finishTurn(bubble, status, data);
       }
@@ -445,6 +474,9 @@ const TOOL_LABEL = {
   search_drive: (i, s) => `${s === 'running' ? 'Searching' : 'Searched'} your Drive${i?.query ? ` for \u201c${i.query}\u201d` : ''}`,
   read_artifact: (i, s) => s === 'running' ? 'Reading the current version' : 'Read the current version',
   write_artifact: (i, s) => s === 'running' ? 'Writing the app' : s === 'failed' ? 'Could not save the app' : 'Saved a version',
+  read_sheet: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a sheet${i?.range ? ` (${i.range})` : ''}`,
+  read_doc: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a document`,
+  read_slides: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a slide deck`,
 };
 function showTool(activity, acts, t) {
   let line = acts.get(t.id);
@@ -496,7 +528,16 @@ $('#saveBtn').onclick = async () => {
   if (!S.version) return;
   $('#saveBtn').disabled = true;
   try {
-    const r = await post(`/studio/api/projects/${S.project.id}/save`, { version: S.version.n, title: S.project.title });
+    const body = { version: S.version.n, title: S.project.title };
+    let r;
+    try { r = await post(`/studio/api/projects/${S.project.id}/save`, body); }
+    catch (err) {
+      if (!err.data?.needs_confirm) throw err;
+      const names = err.data.sources.map((x) => x.name).join(', ');
+      if (!confirm(`This version was built with data from: ${names}.\n\nSaving puts a copy of that data in the gallery, `
+        + 'where others can see it, whatever the files\u2019 own sharing is. Save anyway?')) return;
+      r = await post(`/studio/api/projects/${S.project.id}/save`, { ...body, confirm_data: true });
+    }
     S.project.gallery_id = r.gallery_id;
     $('#saveBtn').textContent = 'Update in gallery';
     toast(`Saved version ${r.version} to the gallery. <a href="/share/${esc(r.gallery_id)}" target="_blank" rel="noopener">Open ↗</a>`);

@@ -15,6 +15,14 @@
 
 const DRIVE_API = process.env.GOOGLE_DRIVE_API || 'https://www.googleapis.com/drive/v3';
 const SCRIPT_API = process.env.GOOGLE_SCRIPT_API || 'https://script.googleapis.com/v1';
+const SHEETS_API = process.env.GOOGLE_SHEETS_API || 'https://sheets.googleapis.com/v4';
+const SLIDES_API = process.env.GOOGLE_SLIDES_API || 'https://slides.googleapis.com/v1';
+
+/** Caps on what one read hands the model, so a big file cannot flood it. */
+const MAX_DOC_CHARS = 30_000;
+const MAX_SHEET_ROWS = 500;
+const PREVIEW_ROWS = 20;
+const MAX_TABS = 10;
 
 const SCRIPT_MIME = 'application/vnd.google-apps.script';
 const MAX_PROJECTS = 100;   // most recently modified first
@@ -22,6 +30,17 @@ const CONCURRENCY = 6;
 
 class GoogleError extends Error {
   constructor(status, message) { super(message); this.status = status; }
+}
+
+async function getText(token, url) {
+  const resp = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+  const body = await resp.text();
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    try { msg = JSON.parse(body).error?.message || msg; } catch { /* not JSON */ }
+    throw new GoogleError(resp.status, msg);
+  }
+  return body;
 }
 
 async function get(token, url) {
@@ -160,14 +179,23 @@ async function discoverProjects(token) {
   return (await mapLimit(files, CONCURRENCY, (f) => inspect(token, f))).filter(Boolean);
 }
 
+const MIME = {
+  doc: 'application/vnd.google-apps.document',
+  sheet: 'application/vnd.google-apps.spreadsheet',
+  slides: 'application/vnd.google-apps.presentation',
+};
+
 /**
- * Files the user can open whose name contains `query`, newest first. Drive
- * metadata only (drive.metadata.readonly): names, types, owners, links.
+ * Files the user can open, newest first. Matches names; with `contents`
+ * (needs drive.readonly) also matches text inside files. `type` narrows to
+ * doc, sheet or slides. Returns names, types, owners and links, not contents.
  */
-async function searchDrive(token, query, { limit = 15 } = {}) {
+async function searchDrive(token, query, { limit = 15, type = '', contents = false } = {}) {
   const q = new URL(`${DRIVE_API}/files`);
   const term = String(query).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-  q.searchParams.set('q', `name contains '${term}' and trashed=false`);
+  const match = contents ? `(name contains '${term}' or fullText contains '${term}')` : `name contains '${term}'`;
+  const narrow = MIME[type] ? ` and mimeType='${MIME[type]}'` : '';
+  q.searchParams.set('q', `${match}${narrow} and trashed=false`);
   q.searchParams.set('fields', 'files(id,name,mimeType,modifiedTime,webViewLink,owners(emailAddress,displayName))');
   q.searchParams.set('orderBy', 'modifiedTime desc');
   q.searchParams.set('pageSize', String(limit));
@@ -180,4 +208,91 @@ async function searchDrive(token, query, { limit = 15 } = {}) {
   }));
 }
 
-module.exports = { discoverProjects, searchDrive, classify, pickWebApp, GoogleError, SCRIPT_API };
+/** A file id from a Docs/Sheets/Slides/Drive URL, or the id itself. */
+function fileId(ref) {
+  const s = String(ref || '').trim();
+  const m = s.match(/\/d\/([A-Za-z0-9_-]{20,})/) || s.match(/[?&]id=([A-Za-z0-9_-]{20,})/);
+  if (m) return m[1];
+  if (/^[A-Za-z0-9_-]{20,}$/.test(s)) return s;
+  throw new GoogleError(400, 'That is not a Google file link or id.');
+}
+
+const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}\n\n[cut off: the file continues]` : text);
+
+/** A Google Doc as Markdown (plain text if Markdown export is unavailable). */
+async function readDoc(token, ref) {
+  const id = fileId(ref);
+  const meta = await get(token, `${DRIVE_API}/files/${id}?fields=name,mimeType,webViewLink&supportsAllDrives=true`);
+  if (meta.mimeType !== MIME.doc) throw new GoogleError(400, `"${meta.name}" is not a Google Doc.`);
+  let text;
+  try {
+    text = await getText(token, `${DRIVE_API}/files/${id}/export?mimeType=${encodeURIComponent('text/markdown')}`);
+  } catch {
+    text = await getText(token, `${DRIVE_API}/files/${id}/export?mimeType=${encodeURIComponent('text/plain')}`);
+  }
+  return { name: meta.name, link: meta.webViewLink, text: clip(text, MAX_DOC_CHARS) };
+}
+
+const quoteTab = (t) => `'${String(t).replace(/'/g, "''")}'`;
+
+/**
+ * A Google Sheet. Without a range: every tab's headers, size and first rows,
+ * to understand its shape. With a range (A1 notation, tab-qualified if the
+ * sheet has several tabs): those cells, capped.
+ */
+async function readSheet(token, ref, range = '') {
+  const id = fileId(ref);
+  const meta = await get(token, `${SHEETS_API}/spreadsheets/${id}?fields=properties.title,spreadsheetUrl,sheets.properties(title,gridProperties)`);
+  const tabs = (meta.sheets || []).map((s) => s.properties);
+  if (range) {
+    const { values = [] } = await get(token, `${SHEETS_API}/spreadsheets/${id}/values/${encodeURIComponent(range)}`);
+    return {
+      name: meta.properties.title, link: meta.spreadsheetUrl, range,
+      rows: values.slice(0, MAX_SHEET_ROWS),
+      ...(values.length > MAX_SHEET_ROWS ? { note: `Showing ${MAX_SHEET_ROWS} of ${values.length} rows; ask for a narrower range.` } : {}),
+    };
+  }
+  const shown = tabs.slice(0, MAX_TABS);
+  const batch = new URL(`${SHEETS_API}/spreadsheets/${id}/values:batchGet`);
+  for (const t of shown) batch.searchParams.append('ranges', `${quoteTab(t.title)}!1:${PREVIEW_ROWS + 1}`);
+  const { valueRanges = [] } = shown.length ? await get(token, batch.toString()) : {};
+  return {
+    name: meta.properties.title, link: meta.spreadsheetUrl,
+    tabs: shown.map((t, i) => {
+      const rows = valueRanges[i]?.values || [];
+      return {
+        tab: t.title, rows_in_grid: t.gridProperties?.rowCount, columns_in_grid: t.gridProperties?.columnCount,
+        headers: rows[0] || [], first_rows: rows.slice(1),
+      };
+    }),
+    ...(tabs.length > MAX_TABS ? { note: `${tabs.length - MAX_TABS} more tabs not shown.` } : {}),
+  };
+}
+
+const runs = (shape) => (shape?.text?.textElements || []).map((e) => e.textRun?.content || '').join('').trim();
+
+/** A Google Slides deck: per slide, its text and speaker notes. */
+async function readSlides(token, ref) {
+  const id = fileId(ref);
+  const deck = await get(token, `${SLIDES_API}/presentations/${id}?fields=title,presentationId,`
+    + 'slides(pageElements(shape(text)),slideProperties(notesPage(pageElements(shape(shapeType,text)))))');
+  let total = 0;
+  const slides = (deck.slides || []).map((sl, i) => {
+    const text = (sl.pageElements || []).map((pe) => runs(pe.shape)).filter(Boolean).join('\n');
+    const notes = (sl.slideProperties?.notesPage?.pageElements || []).map((pe) => runs(pe.shape)).filter(Boolean).join('\n');
+    total += text.length + notes.length;
+    return { slide: i + 1, text, ...(notes ? { notes } : {}) };
+  });
+  const kept = [];
+  let used = 0;
+  for (const s of slides) { used += s.text.length + (s.notes || '').length; if (used > MAX_DOC_CHARS) break; kept.push(s); }
+  return {
+    name: deck.title, link: `https://docs.google.com/presentation/d/${deck.presentationId || id}/edit`,
+    slides: kept, ...(kept.length < slides.length ? { note: `${slides.length - kept.length} more slides not shown.` } : {}),
+  };
+}
+
+module.exports = {
+  discoverProjects, searchDrive, readDoc, readSheet, readSlides, fileId,
+  classify, pickWebApp, GoogleError, SCRIPT_API,
+};
