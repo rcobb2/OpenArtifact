@@ -929,7 +929,11 @@ function openModal(a) {
   // Google sharing on the card's file decides who sees it; owners manage it there.
   const gs = $('#mGoogleShare');
   gs.hidden = !(a.acl_file && a.owner_email && a.owner_email === state.me.email);
-  if (!gs.hidden) gs.href = 'https://drive.google.com/open?id=' + encodeURIComponent(a.acl_file);
+  if (!gs.hidden) {
+    gs.href = 'https://drive.google.com/open?id=' + encodeURIComponent(a.acl_file);
+    gs.dataset.file = a.acl_file;
+    preloadGoogleShare(); // so the click can open Google's popup directly
+  }
   const frame = $('#modalFrame');
   const live = isLiveApp(a);
   // sandbox only takes effect on the next navigation, so set it before src.
@@ -1199,6 +1203,89 @@ function openProject(p) {
 
 // --------------------------------------------------------------- google drive
 const drive = { loaded: false, tokenClient: null, token: null, clientId: '', apiKey: '' };
+
+// ------------------------------------------------------ Google sharing dialog
+/**
+ * Google's own "Share" dialog for a card's file, from a browser-side token
+ * limited to drive.file (never the server's broader token). drive.file only
+ * reaches files the Foundry created, so for anything else (e.g. the sheet an
+ * app lives in) Google's picker, showing only that file, grants access first.
+ * Any failure (third-party cookies blocked, popup closed) falls back to the
+ * plain link, which opens the file in Drive.
+ */
+const DRIVE_FILE = 'https://www.googleapis.com/auth/drive.file';
+const gshare = { ready: null, token: null, expires: 0 };
+
+function preloadGoogleShare() {
+  const cfg = state.me.google;
+  if (!cfg || gshare.ready) return;
+  gshare.ready = Promise.all([
+    loadScript('https://accounts.google.com/gsi/client'),
+    loadScript('https://apis.google.com/js/api.js'),
+  ]).then(() => new Promise((resolve) => gapi.load('drive-share:picker', resolve)))
+    .then(() => true, () => false);
+}
+
+function googleToken(cfg) {
+  return new Promise((resolve, reject) => {
+    if (gshare.token && Date.now() < gshare.expires) return resolve(gshare.token);
+    google.accounts.oauth2.initTokenClient({
+      client_id: cfg.client_id, scope: DRIVE_FILE, hint: state.me.email, prompt: '',
+      callback: (r) => {
+        if (r.error) return reject(new Error(r.error));
+        gshare.token = r.access_token;
+        gshare.expires = Date.now() + ((r.expires_in || 3600) - 60) * 1000;
+        resolve(r.access_token);
+      },
+      error_callback: (e) => reject(new Error(e?.type || 'popup closed')),
+    }).requestAccessToken();
+  });
+}
+
+function showShareDialog(token, fileId) {
+  const share = new gapi.drive.share.ShareClient();
+  share.setOAuthToken(token);
+  share.setItemIds([fileId]);
+  share.showSettingsDialog();
+}
+
+/** Picker limited to the one file: picking it grants this app drive.file on it. */
+function grantViaPicker(cfg, token, fileId) {
+  return new Promise((resolve, reject) => {
+    const view = new google.picker.DocsView().setFileIds(fileId).setMode(google.picker.DocsViewMode.LIST);
+    new google.picker.PickerBuilder()
+      .setAppId(cfg.app_id).setOAuthToken(token).setDeveloperKey(cfg.picker_key)
+      .setTitle('Select this file to let the Foundry open its sharing settings')
+      .addView(view)
+      .setCallback((d) => {
+        if (d.action === google.picker.Action.PICKED) resolve();
+        else if (d.action === google.picker.Action.CANCEL) reject(new Error('cancelled'));
+      })
+      .build().setVisible(true);
+  });
+}
+
+$('#mGoogleShare').addEventListener('click', async (e) => {
+  const cfg = state.me.google;
+  const fileId = e.currentTarget.dataset.file;
+  const fallback = e.currentTarget.href;
+  // Only take over the click if Google's scripts are already loaded: the
+  // token popup has to open within the click, or it gets blocked.
+  if (!cfg || !fileId || !window.google?.accounts?.oauth2 || !window.gapi?.drive?.share) return;
+  e.preventDefault();
+  try {
+    const token = await googleToken(cfg);
+    const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${token}` } });
+    if (!r.ok) {
+      if (!cfg.picker_key || !cfg.app_id) throw new Error('picker not configured');
+      await grantViaPicker(cfg, token, fileId);
+    }
+    showShareDialog(token, fileId);
+  } catch (err) {
+    if (err.message !== 'cancelled') window.open(fallback, '_blank', 'noopener');
+  }
+});
 
 function loadScript(src) {
   return new Promise((res, rej) => {

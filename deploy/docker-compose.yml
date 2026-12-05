@@ -119,6 +119,11 @@ services:
       PUBLIC_ORIGIN: "https://${FOUNDRY_HOST}"
       # Where the gallery asks whether a viewer can see a card's Google file.
       PUBLISHER_INTERNAL_URL: "http://publisher-mcp:8080"
+      # Browser-side Google sharing dialog (public values; the OAuth client
+      # needs the Foundry origin under Authorized JavaScript origins).
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_PICKER_KEY: "${GOOGLE_PICKER_KEY:-}"
+      GOOGLE_APP_ID: "${GOOGLE_APP_ID:-}"
     volumes:
       - gallery_data:/data
     networks:

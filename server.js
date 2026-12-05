@@ -62,6 +62,12 @@ const RESERVED_SLUGS = new Set(['www', 'api', 'mcp', 'dex', 'studio', 'admin', '
  * project), and publisher-mcp asks Google with the viewer's own token.
  */
 const PUBLISHER_INTERNAL_URL = (process.env.PUBLISHER_INTERNAL_URL || '').replace(/\/$/, '');
+/** Public values for the browser-side Google sharing dialog. */
+const GOOGLE_BROWSER = process.env.GOOGLE_CLIENT_ID ? {
+  client_id: process.env.GOOGLE_CLIENT_ID,
+  picker_key: process.env.GOOGLE_PICKER_KEY || '',
+  app_id: process.env.GOOGLE_APP_ID || '',
+} : null;
 
 const RUNTIMES = new Set(['static-preview', 'apps-script']);
 const DEPLOY_STATES = new Set(['none', 'pending', 'deployed', 'failed']);
@@ -1028,6 +1034,7 @@ async function handle(req, res, ctx) {
       multi_user: TRUST_PROXY_AUTH,
       runtimes: [...RUNTIMES],
       app_origin: appOriginTemplate(),
+      google: TRUST_PROXY_AUTH ? GOOGLE_BROWSER : null,
     });
   }
 
