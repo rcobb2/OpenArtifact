@@ -51,8 +51,14 @@ const AGENT_FORMAT = `How to work:
   paste code into the chat. Call read_artifact first when you are changing an existing app.
 - write_artifact reports any Foundry rule the file breaks. If it does, fix the file and call
   write_artifact again before you finish.
-- When the person mentions one of their documents, use search_drive to find it, then
-  read_sheet, read_doc or read_slides to see what is in it, and say which file you used.
+- On your first turn, call name_app with a short title (2 to 5 words, e.g. "IT Help Desk Docs")
+  and a short web name (e.g. "it-docs"): the app's address becomes <name>.foundry.colgate.edu.
+  Base them on what the app is, not on the wording of the request. Don't call it again
+  unless the person asks for a new name.
+- When the person mentions one of their documents, use search_drive to find it (it covers
+  My Drive, files shared with them and their shared drives), then read_sheet, read_doc or
+  read_slides to see what is in it, and say which file you used. For a folder (a link with
+  /folders/, or a folder search_drive found), list_folder shows what is inside.
   If a read tool says Google is not connected, tell the person in one sentence and stop.
 - To use a sheet's data in the app, call attach_sheet_data. The Foundry gives the app every
   row (up to 20,000), so never copy rows into the HTML yourself and never say the app can't
@@ -447,6 +453,27 @@ const STUDIO_TOOLS = [
     },
   },
   {
+    name: 'list_folder',
+    description: 'List the files and subfolders in a Google Drive folder (My Drive or a shared drive), '
+      + 'folders first. Returns names, types and links; read files with the read tools.',
+    inputSchema: {
+      type: 'object', required: ['folder'],
+      properties: { folder: { type: 'string', description: 'The folder link (…/folders/ID) or id.' } },
+    },
+  },
+  {
+    name: 'name_app',
+    description: "Set the app's title and short web name, shown at the top of the Studio. The web name "
+      + 'becomes its address: <name>.foundry.colgate.edu. If the name is taken, a free variant is used.',
+    inputSchema: {
+      type: 'object', required: ['title', 'name'],
+      properties: {
+        title: { type: 'string', description: '2 to 5 words, e.g. "IT Help Desk Docs".' },
+        name: { type: 'string', description: 'Lowercase letters, digits and dashes, short, e.g. "it-docs".' },
+      },
+    },
+  },
+  {
     name: 'read_sheet',
     description: 'Read a Google Sheet. Without range: each tab with its headers, size and first 20 rows. '
       + "With range (A1 notation, e.g. 'Shifts'!A1:F200): those cells, up to 500 rows.",
@@ -498,7 +525,7 @@ const STUDIO_TOOLS = [
 const TOOLS_VERSION = crypto.createHash('sha256').update(JSON.stringify(STUDIO_TOOLS)).digest('hex').slice(0, 10);
 
 /** Run one Studio tool for a build. Returns MCP tool-result content. */
-async function runTool(project, name, args, { google }) {
+async function runTool(project, name, args, { google, gallery }) {
   const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
   if (name === 'write_artifact') {
     const html = String(args?.html || '').trim();
@@ -508,7 +535,7 @@ async function runTool(project, name, args, { google }) {
       summary: String(args?.summary || ''), created_at: new Date().toISOString(),
     };
     project.versions.push(version);
-    if (project.versions.length === 1) project.title = titleFrom(html, project.title);
+    if (project.versions.length === 1 && !project.named) project.title = titleFrom(html, project.title);
     project.updated_at = version.created_at;
     save(project);
     const check = checkArtifact(html);
@@ -521,6 +548,40 @@ async function runTool(project, name, args, { google }) {
   if (name === 'read_artifact') {
     const v = project.versions.at(-1);
     return text(v ? v.html : 'There is no version yet. Build the first one with write_artifact.');
+  }
+  if (name === 'name_app') {
+    const title = String(args?.title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const want = String(args?.name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-{2,}/g, '-')
+      .replace(/^-+|-+$/g, '').slice(0, 30).replace(/-+$/, '');
+    if (!title) return text('Give a short title.', true);
+    const done = [];
+    // What the person typed themselves wins.
+    if (project.named !== 'user') { project.title = title; project.named = 'model'; done.push(`title "${title}"`); }
+    if (!project.slug_by_user && want && gallery?.slugProblem) {
+      let slug = null;
+      for (let i = 1; i <= 9 && !slug; i++) {
+        const c = i === 1 ? want : `${want.slice(0, 27)}-${i}`;
+        if (!(await gallery.slugProblem(c, project.gallery_id))) slug = c;
+      }
+      if (slug) { project.slug = slug; done.push(`web name "${slug}"`); }
+    }
+    project.updated_at = new Date().toISOString();
+    save(project);
+    liveTurns.get(project.id)?.('name', { title: project.title, slug: project.slug || null });
+    return text(done.length ? `Named the app: ${done.join(', ')}.` : 'The person already named this app; keep their name.');
+  }
+  if (name === 'list_folder') {
+    if (!args?.folder) return text('Give the folder link or id.', true);
+    try {
+      const r = await google.listFolder(project.owner, args.folder);
+      if (r === null) {
+        liveTurns.get(project.id)?.('connect', { what: 'google' });
+        return text('The person has not connected Google to the Foundry, so Drive is unavailable.', true);
+      }
+      return text(r.files.length ? JSON.stringify(r, null, 2) : `"${r.folder.name}" is empty.`);
+    } catch (e) {
+      return text(`Could not list that folder: ${e.message}`, true);
+    }
   }
   if (name === 'search_drive') {
     const query = String(args?.query || '').trim();
@@ -592,7 +653,7 @@ async function runTool(project, name, args, { google }) {
 }
 
 /** Minimal MCP (Streamable HTTP, JSON responses) for the agent harness. */
-async function handleMcp(req, res, ticket, { json, readBody, google }) {
+async function handleMcp(req, res, ticket, { json, readBody, google, gallery }) {
   const project = projectForTicket(ticket);
   if (!project) return json(res, 401, { error: 'Unknown or expired ticket' });
   if (req.method === 'GET') { res.writeHead(405, { Allow: 'POST' }); return res.end(); }
@@ -615,7 +676,7 @@ async function handleMcp(req, res, ticket, { json, readBody, google }) {
     if (m.method === 'tools/list') return reply({ tools: STUDIO_TOOLS });
     if (m.method === 'tools/call') {
       const fresh = load(project.id) || project; // pick up versions written earlier this turn
-      return reply(await runTool(fresh, m.params?.name, m.params?.arguments || {}, { google }));
+      return reply(await runTool(fresh, m.params?.name, m.params?.arguments || {}, { google, gallery }));
     }
     return { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `Method not found: ${m.method}` } };
   };
@@ -764,6 +825,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
       if (event === 'version') send('version', { ...data, sources: [...sources].map(([link, name]) => ({ name, link })) });
       if (event === 'data') sources.set(data.link || data.name, data.name);
       if (event === 'dataset') send('datasets', data);
+      if (event === 'name') send('name', data);
       if (event === 'connect') {
         send('connect', { what: data.what, url: google.connectDocsUrl(email, `/studio#${project.id}`) });
       }
@@ -819,7 +881,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
     const last = made.at(-1);
     console.log(`studio agent turn ${email} project=${fresh.id} ms=${Date.now() - started} versions=${made.length}`);
     send('done', {
-      message, truncated: false, title: fresh.title,
+      message, truncated: false, title: fresh.title, slug: fresh.slug || null,
       version: last && shown(last, fresh), datasets: datasetSummary(fresh),
     });
     return res.end();
@@ -829,7 +891,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
     // The agent harness's tool endpoint: authorized by the build's ticket,
     // not a browser session, so it sits outside forward_auth.
     const mcp = p.match(/^\/studio-mcp\/([A-Za-z0-9_-]+)$/);
-    if (mcp) return handleMcp(req, res, mcp[1], { json, readBody, google });
+    if (mcp) return handleMcp(req, res, mcp[1], { json, readBody, google, gallery });
 
     const email = String(req.headers['x-forwarded-email'] || '').trim().toLowerCase();
     if (!email) return json(res, 401, { error: 'Not signed in' });
@@ -890,6 +952,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         ...summary(project), messages: project.messages, app: project.app || null, drive_file: project.drive_file || null,
         slug: project.slug || null, app_origin: gallery.appOrigin || null,
         // The address the published card answers on, until the next publish.
+        named: Boolean(project.named || project.versions.length),
         live_slug: project.gallery_id ? (project.live_slug ?? project.slug ?? null) : null,
         google: googleBrowser,
         connectors: { docs: Boolean(google?.hasDocs(email)), connect_docs_url: google?.connectDocsUrl(email, `/studio#${project.id}`) },
@@ -909,6 +972,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         const title = String(body.title).replace(/\s+/g, ' ').trim().slice(0, 120);
         if (!title) return json(res, 400, { error: 'Give the app a title.', field: 'title' });
         project.title = title;
+        project.named = 'user';
       }
       if (body.slug !== undefined) {
         const chosen = await chooseSlug(gallery, project, body.slug);
@@ -916,6 +980,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         // The live card keeps its address until the next publish.
         if (project.gallery_id && project.live_slug === undefined) project.live_slug = project.slug ?? null;
         project.slug = chosen.slug;
+        project.slug_by_user = true;
       }
       project.updated_at = new Date().toISOString();
       save(project);
@@ -964,7 +1029,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
       if (reply.html) {
         version = { n: project.versions.length + 1, html: reply.html, prompt, created_at: new Date().toISOString() };
         project.versions.push(version);
-        if (project.versions.length === 1) project.title = titleFrom(reply.html, project.title);
+        if (project.versions.length === 1 && !project.named) project.title = titleFrom(reply.html, project.title);
       }
       project.updated_at = new Date().toISOString();
       save(project);

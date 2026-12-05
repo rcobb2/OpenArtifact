@@ -28,7 +28,7 @@ const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject, enableEmbedding } = require('./deploy.js');
 const {
-  discoverProjects, searchDrive, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, GoogleError,
+  discoverProjects, searchDrive, listFolder, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, GoogleError,
 } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
@@ -590,6 +590,7 @@ function studioGoogle() {
       const t = await token(email, CAN_DISCOVER);
       return t ? searchDrive(t, query, { ...opts, contents }) : null;
     },
+    async listFolder(email, ref) { const t = await token(email, CAN_DISCOVER); return t ? listFolder(t, ref) : null; },
     async readDoc(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readDoc(t, ref) : null; },
     async readSheet(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheet(t, ref, range) : null; },
     async readSlides(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readSlides(t, ref) : null; },

@@ -128,6 +128,7 @@ const tokenEmail = (req) => (String(req.headers.authorization || '').match(/^Bea
 const DOC_ID = 'docAAAAAAAAAAAAAAAAAAAAAA';
 const SHEET_ID = 'sheetAAAAAAAAAAAAAAAAAAAA';
 const SLIDES_ID = 'slidesAAAAAAAAAAAAAAAAAAA';
+const FOLDER_ID = 'folderSharedAAAAAAAAAAAAA';
 
 function startFakeGoogle() {
   return new Promise((resolve) => {
@@ -180,6 +181,15 @@ function startFakeGoogle() {
         if (f.owner !== me && !f.viewers.has(me)) return send(404, { error: { message: 'File not found' } });
         if (req.method === 'PATCH') f.name = JSON.parse(body).name;
         return send(200, { id: df[1] });
+      }
+      if (url.pathname === `/drive/files/${FOLDER_ID}`) {
+        return send(200, { id: FOLDER_ID, name: 'IT Docs', mimeType: 'application/vnd.google-apps.folder', webViewLink: 'https://drive.google.com/drive/folders/x' });
+      }
+      if (url.pathname === '/drive/files' && (url.searchParams.get('q') || '').startsWith(`'${FOLDER_ID}' in parents`)) {
+        return send(200, { files: [
+          { id: 'subAAAAAAAAAAAAAAAAAAAAA', name: 'Runbooks', mimeType: 'application/vnd.google-apps.folder', driveId: 'drv1' },
+          { id: DOC_ID, name: 'Team Handbook', mimeType: 'application/vnd.google-apps.document', driveId: 'drv1' },
+        ] });
       }
       if (url.pathname === '/drive/files') return send(200, { files: DRIVE_FILES });
       if (url.pathname === `/drive/files/${DOC_ID}`) {
@@ -311,6 +321,8 @@ function startFakeHarness() {
         turn.sheet = (await rpc(turn.mcp_url, 'tools/call', { name: 'read_sheet', arguments: { file: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit` } }, 9)).result;
         sse('tool_end', { id: 't0', ok: !turn.sheet?.isError });
       }
+      turn.named = (await rpc(turn.mcp_url, 'tools/call', { name: 'name_app', arguments: { title: 'Team  Budget', name: 'Team Budget!' } }, 10)).result;
+      turn.folder = (await rpc(turn.mcp_url, 'tools/call', { name: 'list_folder', arguments: { folder: `https://drive.google.com/drive/u/0/folders/${FOLDER_ID}` } }, 11)).result;
       sse('tool_start', { id: 't1', name: 'foundry_search_drive' });
       sse('tool_input', { id: 't1', input: { query: 'Budget' } });
       turn.search = (await rpc(turn.mcp_url, 'tools/call', { name: 'search_drive', arguments: { query: 'Budget' } }, 3)).result;
@@ -796,8 +808,16 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         turn.build_id === id && /write_artifact/.test(turn.system)
         && new RegExp(`^http://localhost:${PORTS.agentMcp}/studio-mcp/[A-Za-z0-9_-]{32}\\?tools=[a-f0-9]{10}$`).test(turn.mcp_url), JSON.stringify({ ...turn, system: '…' }));
       check('the tool server offers exactly the Studio tools',
-        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive","read_sheet","attach_sheet_data","read_doc","read_slides"]', JSON.stringify(turn.tools));
+        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive","list_folder","name_app","read_sheet","attach_sheet_data","read_doc","read_slides"]', JSON.stringify(turn.tools));
       check('search_drive returns the owner\'s Drive files', /Ready app|Draft/.test(turn.search?.content?.[0]?.text || ''), JSON.stringify(turn.search));
+      const searchCall = googleCalls.filter((c) => c.path === '/drive/files' && /name\+contains|name%20contains/.test(c.search)).at(-1);
+      check('search covers shared drives', /corpora=allDrives/.test(searchCall?.search || '') && /includeItemsFromAllDrives=true/.test(searchCall.search), searchCall?.search);
+      const listed = JSON.parse(turn.folder?.content?.[0]?.text || '{}');
+      check('list_folder lists a shared-drive folder from its link',
+        listed.folder?.name === 'IT Docs' && listed.files?.map((f) => `${f.name}:${f.type}:${f.shared_drive}`).join(',') === 'Runbooks:folder:true,Team Handbook:document:true', JSON.stringify(listed));
+      check('name_app names the app and cleans the web name', /title "Team Budget", web name "team-budget"/.test(turn.named?.content?.[0]?.text || ''), JSON.stringify(turn.named));
+      check('the name reaches the browser while the turn runs',
+        t.events.some((e) => e.event === 'name' && e.data.title === 'Team Budget' && e.data.slug === 'team-budget'));
       check('a write that breaks a rule tells the agent what to fix',
         /cannot be published/.test(turn.bad?.content?.[0]?.text || '') && /evil\.example/.test(turn.bad.content[0].text));
       check('the fixed write passes', /passes the Foundry checks/.test(turn.good?.content?.[0]?.text || ''));
@@ -811,6 +831,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('the reply text streams and lands in done',
         t.done?.message === 'Working on it. Built a budget page.' && t.done.version?.n === 2, JSON.stringify(t.done));
       const proj = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}`)).json();
+      check('the model\'s name sticks over the page <title>', proj.title === 'Team Budget' && proj.slug === 'team-budget' && proj.named === true, JSON.stringify({ t: proj.title, s: proj.slug }));
       check('the conversation and both versions are stored',
         proj.messages.length === 2 && proj.versions.length === 2 && proj.versions[1].prompt === 'A budget page');
       const bad = await fetch(turn.mcp_url.replace(/[^/]+$/, 'x'.repeat(32) + '?tools=0'), { method: 'POST', body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' });

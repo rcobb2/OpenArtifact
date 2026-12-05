@@ -575,6 +575,11 @@ async function runTurn(prompt, attachments = []) {
         if (event === 'delta') { text += data.text; show(); }
         else if (event === 'tool') { showTool(activity, acts, data); status.lastChild.textContent = 'Working\u2026'; }
         else if (event === 'version') { addVersion(bubble, data); status.lastChild.textContent = 'Checking\u2026'; }
+        else if (event === 'name') {
+          S.project.title = data.title; S.project.named = true;
+          if (data.slug) { S.project.slug = data.slug; S.slugTouched = true; }
+          renderIdent();
+        }
         else if (event === 'datasets') { S.project.datasets = data; if (S.version) selectVersion(S.version); }
         else if (event === 'connect' && !bubble.querySelector('.connect')) {
           const a = document.createElement('a');
@@ -642,6 +647,7 @@ function finishTurn(bubble, status, data) {
   }
   if (data.title) {
     S.project.title = data.title;
+    if (data.slug && !S.slugTouched) { S.project.slug = data.slug; S.slugTouched = true; }
     renderIdent();
   }
   if (data.datasets) S.project.datasets = data.datasets;
@@ -664,8 +670,12 @@ const fit = (el) => { el.style.width = Math.max(4, (el.value || el.placeholder).
 
 function renderIdent() {
   const p = S.project;
+  // Until the agent names it (or a first version exists), the title is just
+  // the request, so show a placeholder rather than a URL made of the prompt.
+  const provisional = !p.named && !p.versions.length;
   const ti = $('#titleInput');
-  if (document.activeElement !== ti) { ti.value = p.title; fit(ti); }
+  ti.placeholder = provisional ? 'Naming your app\u2026' : 'Untitled app';
+  if (document.activeElement !== ti) { ti.value = provisional ? '' : p.title; fit(ti); }
   const origin = p.app_origin;
   $('#addr').hidden = !origin;
   if (!origin) return;
@@ -674,9 +684,10 @@ function renderIdent() {
   $('#addrSuffix').textContent = post;
   const si = $('#slugInput');
   if (document.activeElement !== si) {
-    si.value = S.slugTouched ? (p.slug || '') : guessSlug(p.title);
+    si.value = S.slugTouched ? (p.slug || '') : provisional ? '' : guessSlug(p.title);
     fit(si);
-    checkSlug();
+    if (provisional && !si.value) { $('#slugState').className = 'st'; $('#slugState').textContent = ''; }
+    else checkSlug();
   }
 }
 
@@ -730,9 +741,10 @@ $('#titleInput').addEventListener('input', (e) => {
 });
 $('#titleInput').addEventListener('change', async (e) => {
   const title = e.target.value.trim();
-  if (!title) { e.target.value = S.project.title; return fit(e.target); }
+  if (!title) return renderIdent();
   try {
     S.project.title = (await patchProject({ title })).title;
+    S.project.named = 'user';
     if (!S.slugTouched && S.project.app_origin && $('#slugInput').value) $('#slugInput').dispatchEvent(new Event('change'));
   } catch (err) { toast(esc(err.message), true); }
 });

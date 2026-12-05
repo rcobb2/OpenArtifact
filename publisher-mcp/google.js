@@ -199,22 +199,61 @@ async function searchDrive(token, query, { limit = 15, type = '', contents = fal
   const match = contents ? `(name contains '${term}' or fullText contains '${term}')` : `name contains '${term}'`;
   const narrow = MIME[type] ? ` and mimeType='${MIME[type]}'` : '';
   q.searchParams.set('q', `${match}${narrow} and trashed=false`);
-  q.searchParams.set('fields', 'files(id,name,mimeType,modifiedTime,webViewLink,owners(emailAddress,displayName))');
-  q.searchParams.set('orderBy', 'modifiedTime desc');
+  q.searchParams.set('fields', `files(${FILE_FIELDS})`);
+  // Drive refuses to sort full-text searches; those come back by relevance.
+  if (!contents) q.searchParams.set('orderBy', 'modifiedTime desc');
   q.searchParams.set('pageSize', String(limit));
+  // My Drive, shared with me, and every shared drive the person is in.
+  q.searchParams.set('corpora', 'allDrives');
   q.searchParams.set('includeItemsFromAllDrives', 'true');
   q.searchParams.set('supportsAllDrives', 'true');
   const { files = [] } = await get(token, q.toString());
-  return files.map((f) => ({
-    id: f.id, name: f.name, type: String(f.mimeType || '').replace('application/vnd.google-apps.', ''),
-    modified: f.modifiedTime, owner: f.owners?.[0]?.emailAddress || '', link: f.webViewLink,
-  }));
+  return files.map(fileSummary);
+}
+
+const FILE_FIELDS = 'id,name,mimeType,modifiedTime,webViewLink,driveId,owners(emailAddress,displayName)';
+
+/** What the agent sees of a file. Shared-drive files have no owner, only a drive. */
+const fileSummary = (f) => ({
+  id: f.id, name: f.name, type: String(f.mimeType || '').replace('application/vnd.google-apps.', ''),
+  modified: f.modifiedTime, link: f.webViewLink,
+  ...(f.driveId ? { shared_drive: true } : { owner: f.owners?.[0]?.emailAddress || '' }),
+});
+
+/** A folder's files and subfolders (My Drive or a shared drive), folders first. */
+async function listFolder(token, ref, { limit = 200 } = {}) {
+  const id = fileId(ref);
+  const meta = await get(token, `${DRIVE_API}/files/${id}?fields=id,name,mimeType,webViewLink&supportsAllDrives=true`);
+  if (meta.mimeType !== FOLDER_MIME) throw new GoogleError(400, `"${meta.name}" is not a folder.`);
+  const files = [];
+  let pageToken = '', more = false;
+  do {
+    const q = new URL(`${DRIVE_API}/files`);
+    q.searchParams.set('q', `'${id}' in parents and trashed=false`);
+    q.searchParams.set('fields', `nextPageToken,files(${FILE_FIELDS})`);
+    q.searchParams.set('orderBy', 'folder,name');
+    q.searchParams.set('pageSize', '100');
+    q.searchParams.set('corpora', 'allDrives');
+    q.searchParams.set('includeItemsFromAllDrives', 'true');
+    q.searchParams.set('supportsAllDrives', 'true');
+    if (pageToken) q.searchParams.set('pageToken', pageToken);
+    const page = await get(token, q.toString());
+    files.push(...(page.files || []));
+    pageToken = page.nextPageToken || '';
+    more = Boolean(pageToken) && files.length >= limit;
+  } while (pageToken && files.length < limit);
+  return {
+    folder: { id: meta.id, name: meta.name, link: meta.webViewLink },
+    files: files.slice(0, limit).map(fileSummary),
+    ...(more ? { note: `Only the first ${limit} items are listed.` } : {}),
+  };
 }
 
 /** A file id from a Docs/Sheets/Slides/Drive URL, or the id itself. */
 function fileId(ref) {
   const s = String(ref || '').trim();
-  const m = s.match(/\/d\/([A-Za-z0-9_-]{20,})/) || s.match(/[?&]id=([A-Za-z0-9_-]{20,})/);
+  const m = s.match(/\/d\/([A-Za-z0-9_-]{20,})/) || s.match(/\/folders\/([A-Za-z0-9_-]{20,})/)
+    || s.match(/[?&]id=([A-Za-z0-9_-]{20,})/);
   if (m) return m[1];
   if (/^[A-Za-z0-9_-]{20,}$/.test(s)) return s;
   throw new GoogleError(400, 'That is not a Google file link or id.');
@@ -377,6 +416,6 @@ async function canSee(token, ids) {
 
 module.exports = {
   saveHtmlToDrive, canSee,
-  discoverProjects, searchDrive, readDoc, readSheet, readSheetData, readSlides, fileId,
+  discoverProjects, searchDrive, listFolder, readDoc, readSheet, readSheetData, readSlides, fileId,
   classify, pickWebApp, GoogleError, SCRIPT_API,
 };
