@@ -730,7 +730,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const turn = harnessTurns.at(-1);
       check('the harness gets the build, the agent prompt and a ticketed tool URL',
         turn.build_id === id && /write_artifact/.test(turn.system)
-        && new RegExp(`^http://localhost:${PORTS.agentMcp}/studio-mcp/[A-Za-z0-9_-]{32}$`).test(turn.mcp_url), JSON.stringify({ ...turn, system: '…' }));
+        && new RegExp(`^http://localhost:${PORTS.agentMcp}/studio-mcp/[A-Za-z0-9_-]{32}\\?tools=[a-f0-9]{10}$`).test(turn.mcp_url), JSON.stringify({ ...turn, system: '…' }));
       check('the tool server offers exactly the Studio tools',
         turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive","read_sheet","read_doc","read_slides"]', JSON.stringify(turn.tools));
       check('search_drive returns the owner\'s Drive files', /Ready app|Draft/.test(turn.search?.content?.[0]?.text || ''), JSON.stringify(turn.search));
@@ -749,7 +749,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const proj = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}`)).json();
       check('the conversation and both versions are stored',
         proj.messages.length === 2 && proj.versions.length === 2 && proj.versions[1].prompt === 'A budget page');
-      const bad = await fetch(turn.mcp_url.replace(/[^/]+$/, 'x'.repeat(32)), { method: 'POST', body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' });
+      const bad = await fetch(turn.mcp_url.replace(/[^/]+$/, 'x'.repeat(32) + '?tools=0'), { method: 'POST', body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' });
       check('a wrong ticket is refused', bad.status === 401);
       const r2 = await agentAs('hank@colgate.edu', `/studio/api/projects/${id}`);
       check('the build is still private to its owner', r2.status === 404);

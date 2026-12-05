@@ -323,6 +323,13 @@ const STUDIO_TOOLS = [
   },
 ];
 
+/**
+ * Fingerprint of the tool list, put in the MCP URL. Harnesses cache a
+ * server's tool catalog per URL (OpenCode does), so a build started before a
+ * tool was added would never see it; a changed URL makes them reconnect.
+ */
+const TOOLS_VERSION = crypto.createHash('sha256').update(JSON.stringify(STUDIO_TOOLS)).digest('hex').slice(0, 10);
+
 /** Run one Studio tool for a build. Returns MCP tool-result content. */
 async function runTool(project, name, args, { google }) {
   const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
@@ -477,7 +484,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase }) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           build_id: project.id, prompt, model: MODEL, system: AGENT_PROMPT,
-          mcp_url: `${mcpBase}/${ticket}`,
+          mcp_url: `${mcpBase}/${ticket}?tools=${TOOLS_VERSION}`,
         }),
         signal: abort.signal,
       });
