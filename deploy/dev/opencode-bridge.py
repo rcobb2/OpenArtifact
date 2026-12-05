@@ -218,7 +218,13 @@ class Handler(BaseHTTPRequestHandler):
         if kind != "ready":
             return self.sse("error", {"error": "Could not subscribe to OpenCode events"})
         try:
-            oc("POST", f"/api/session/{sid}/prompt", {"text": req["prompt"]})
+            prompt = {"text": req["prompt"]}
+            # Pasted pictures arrive as data: URLs, which OpenCode accepts as
+            # file attachments (up to 20 MB each).
+            files = [{"uri": f["uri"], "name": f.get("name", "image")} for f in req.get("files") or [] if f.get("uri")]
+            if files:
+                prompt["files"] = files
+            oc("POST", f"/api/session/{sid}/prompt", prompt)
         except Exception as e:
             stop.set()
             return self.sse("error", {"error": f"OpenCode refused the prompt: {e}"})

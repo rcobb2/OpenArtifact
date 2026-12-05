@@ -110,6 +110,18 @@
   .connbar { display: flex; align-items: center; gap: 6px; padding: 0 12px 4px; font-size: 11px; color: var(--muted); }
   .connbar .ok { color: var(--ok); }
   .chat .composer { margin: 0 12px 12px; }
+  .composer.drop { border-color: var(--accent); background: rgba(250,178,131,.05); }
+  .atts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .atts:not(:empty) { margin-bottom: 8px; }
+  .att { position: relative; width: 56px; height: 56px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--panel-2); }
+  .att img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .att .x { position: absolute; top: 1px; right: 1px; width: 18px; height: 18px; border: 0; border-radius: 2px; background: rgba(13,13,13,.8); color: var(--text); font-size: 11px; line-height: 18px; padding: 0; }
+  .att .x:hover { color: var(--danger); }
+  .att.busy { display: grid; place-items: center; font-size: 10px; color: var(--muted); }
+  .clip { border: 0; background: transparent; color: var(--muted); font-size: 15px; padding: 2px 6px; }
+  .clip:hover { color: var(--accent); }
+  .msg .thumbs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .msg .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: 2px; border: 1px solid var(--border); cursor: zoom-in; }
   .chat .composer textarea { min-height: 52px; font-size: 13px; }
 
   .stage { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--panel); }
@@ -166,9 +178,12 @@
   <h1>What do you want to build?</h1>
   <p class="lede">Describe it in plain words. You'll see it take shape on the right, and can keep asking for changes.</p>
   <form class="composer" id="startForm">
+    <div class="atts" id="startAtts"></div>
     <textarea id="startPrompt" placeholder="e.g. A page that shows our department's office hours as a weekly grid, with a search box" autofocus></textarea>
     <div class="row">
-      <span class="hint">Enter to build · Shift+Enter for a new line</span>
+      <button type="button" class="clip" data-for="start" title="Attach pictures or a video (or paste / drop them)">📎</button>
+      <input type="file" id="startFile" accept="image/*,video/*" multiple hidden>
+      <span class="hint">Enter to build · Shift+Enter for a new line · paste or drop pictures</span>
       <button class="btn primary" id="startBtn">Build ✦</button>
     </div>
   </form>
@@ -185,8 +200,11 @@
     <div class="msgs" id="msgs"></div>
     <div class="connbar" id="connbar"></div>
     <form class="composer" id="turnForm">
-      <textarea id="turnPrompt" placeholder="Ask for a change…"></textarea>
+      <div class="atts" id="turnAtts"></div>
+      <textarea id="turnPrompt" placeholder="Ask for a change… (paste or drop pictures)"></textarea>
       <div class="row">
+        <button type="button" class="clip" data-for="turn" title="Attach pictures or a video (or paste / drop them)">📎</button>
+        <input type="file" id="turnFile" accept="image/*,video/*" multiple hidden>
         <span class="hint" id="turnHint">Enter to send</span>
         <button class="btn primary" id="turnBtn">Send</button>
       </div>
@@ -276,12 +294,12 @@ async function showHome() {
 
 $('#startForm').onsubmit = async (e) => {
   e.preventDefault();
-  const prompt = $('#startPrompt').value.trim();
-  if (!prompt) return;
+  const prompt = $('#startPrompt').value.trim() || (ATT.start.length ? 'Build something from these pictures.' : '');
+  if (!prompt || attachmentsBusy('start')) return;
   $('#startBtn').disabled = true;
   try {
     const p = await post('/studio/api/projects', { prompt });
-    sessionStorage.setItem('studio-pending-' + p.id, prompt);
+    PENDING[p.id] = { prompt, attachments: takeAttachments('start') };
     $('#startPrompt').value = '';
     location.hash = p.id;
   } catch (err) { toast(esc(err.message), true); }
@@ -313,12 +331,13 @@ async function openProject(id) {
       while (p.versions[vi] && p.versions[vi].prompt === prompt) attachVersion(el, p.versions[vi++]);
       continue;
     }
-    addMsg(m.role, m.content, v);
+    const el = addMsg(m.role, m.content, v);
+    if (m.attachments?.length) addThumbs(el, m.attachments.map((n) => `/studio/api/projects/${p.id}/attachments/${encodeURIComponent(n)}`));
   }
   renderVersions();
   selectVersion(p.versions.at(-1) || null);
-  const pending = sessionStorage.getItem('studio-pending-' + id);
-  if (pending) { sessionStorage.removeItem('studio-pending-' + id); runTurn(pending); }
+  const pending = PENDING[id];
+  if (pending) { delete PENDING[id]; runTurn(pending.prompt, pending.attachments); }
   else $('#turnPrompt').focus();
 }
 
@@ -437,10 +456,10 @@ $('#wideBtn').onclick = () => $('#chat').classList.toggle('hidden');
 
 $('#turnForm').onsubmit = (e) => {
   e.preventDefault();
-  const prompt = $('#turnPrompt').value.trim();
-  if (!prompt || S.busy) return;
+  const prompt = $('#turnPrompt').value.trim() || (ATT.turn.length ? 'Here are some pictures.' : '');
+  if (!prompt || S.busy || attachmentsBusy('turn')) return;
   $('#turnPrompt').value = '';
-  runTurn(prompt);
+  runTurn(prompt, takeAttachments('turn'));
 };
 
 $('#fixBtn').onclick = () => {
@@ -458,8 +477,9 @@ function setBusy(on) {
 }
 
 /** Send one request and stream the reply: prose shows as it arrives, code shows as progress. */
-async function runTurn(prompt) {
-  addMsg('user', prompt);
+async function runTurn(prompt, attachments = []) {
+  const userEl = addMsg('user', prompt);
+  if (attachments.length) addThumbs(userEl, attachments.map((a) => a.data));
   const bubble = addMsg('assistant', '');
   bubble.appendChild(document.createTextNode(''));
   const activity = document.createElement('div');
@@ -487,7 +507,8 @@ async function runTurn(prompt) {
 
   try {
     const res = await fetch(`/studio/api/projects/${S.project.id}/turns`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, attachments: attachments.map(({ name, data, note }) => ({ name, data, note })) }),
     });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
@@ -667,6 +688,123 @@ async function withSlug(path, body) {
       slug = askSlug(err.message);
     }
   }
+}
+
+// ------------------------------------------------------------ attachments
+/**
+ * Pictures pasted, dropped or picked into a message box. Images are scaled
+ * down here (max 1600px); a video becomes evenly spaced still frames, since
+ * most models read images but not video. The model sees them, and the app can
+ * show one by name with foundry.asset(name).
+ */
+const ATT = { start: [], turn: [] };
+const PENDING = {};
+const MAX_SIDE = 1600, FRAME_SIDE = 1024, VIDEO_FRAMES = 6;
+
+function canvasFrom(source, w, h, max) {
+  const scale = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+  c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function imageItem(file) {
+  const bmp = await createImageBitmap(file);
+  const c = canvasFrom(bmp, bmp.width, bmp.height, MAX_SIDE);
+  // Keep PNG (transparency, crisp screenshots) unless it gets large.
+  let data = file.type === 'image/png' ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.86);
+  if (data.length > 4_000_000) data = c.toDataURL('image/jpeg', 0.8);
+  return [{ name: file.name || 'pasted-image.png', data, note: '' }];
+}
+
+function videoItems(file) {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement('video');
+    v.muted = true; v.preload = 'auto'; v.playsInline = true;
+    v.src = URL.createObjectURL(file);
+    v.onerror = () => reject(new Error('Could not read that video.'));
+    v.onloadedmetadata = async () => {
+      const d = v.duration || 0;
+      const base = (file.name || 'video').replace(/\.[^.]+$/, '');
+      const out = [];
+      for (let i = 0; i < VIDEO_FRAMES; i++) {
+        const t = d * (i + 0.5) / VIDEO_FRAMES;
+        await new Promise((r) => { v.onseeked = r; v.currentTime = t; });
+        const c = canvasFrom(v, v.videoWidth, v.videoHeight, FRAME_SIDE);
+        out.push({ name: `${base}-frame-${i + 1}.jpg`, data: c.toDataURL('image/jpeg', 0.8),
+          note: `frame ${i + 1} of ${VIDEO_FRAMES} from ${file.name || 'a video'}, at ${t.toFixed(1)}s of ${d.toFixed(1)}s` });
+      }
+      URL.revokeObjectURL(v.src);
+      resolve(out);
+    };
+  });
+}
+
+async function addFiles(which, files) {
+  for (const file of files) {
+    if (!/^(image|video)\//.test(file.type)) continue;
+    const slot = { busy: true };
+    ATT[which].push(slot);
+    renderAtts(which);
+    try {
+      const items = file.type.startsWith('video/') ? await videoItems(file) : await imageItem(file);
+      ATT[which].splice(ATT[which].indexOf(slot), 1, ...items);
+    } catch (e) {
+      ATT[which].splice(ATT[which].indexOf(slot), 1);
+      toast(esc(e.message || 'Could not read that file.'), true);
+    }
+    if (ATT[which].length > 12) { ATT[which].length = 12; toast('At most 12 pictures per message.', true); }
+    renderAtts(which);
+  }
+}
+
+function renderAtts(which) {
+  const box = $(`#${which}Atts`);
+  box.innerHTML = '';
+  ATT[which].forEach((a, i) => {
+    const el = document.createElement('div');
+    el.className = 'att' + (a.busy ? ' busy' : '');
+    el.title = a.note || a.name || '';
+    el.innerHTML = a.busy ? '\u2026' : `<img alt=""><button type="button" class="x" title="Remove">\u2715</button>`;
+    if (!a.busy) {
+      el.querySelector('img').src = a.data;
+      el.querySelector('.x').onclick = () => { ATT[which].splice(i, 1); renderAtts(which); };
+    }
+    box.appendChild(el);
+  });
+}
+
+const attachmentsBusy = (which) => ATT[which].some((a) => a.busy);
+function takeAttachments(which) { const out = ATT[which].filter((a) => !a.busy); ATT[which] = []; renderAtts(which); return out; }
+
+function addThumbs(el, urls) {
+  const box = document.createElement('div');
+  box.className = 'thumbs';
+  for (const u of urls) {
+    const img = document.createElement('img');
+    img.src = u; img.alt = '';
+    img.onclick = () => window.open(u, '_blank', 'noopener');
+    box.appendChild(img);
+  }
+  el.appendChild(box);
+}
+
+// A file dropped just outside a message box would otherwise open in the tab.
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => e.preventDefault());
+
+for (const which of ['start', 'turn']) {
+  const ta = $(`#${which}Prompt`), form = $(`#${which}Form`), input = $(`#${which}File`);
+  ta.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) { e.preventDefault(); addFiles(which, files); }
+  });
+  form.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); form.classList.add('drop'); } });
+  form.addEventListener('dragleave', () => form.classList.remove('drop'));
+  form.addEventListener('drop', (e) => { form.classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); addFiles(which, [...e.dataTransfer.files]); } });
+  form.querySelector('.clip').onclick = () => input.click();
+  input.onchange = () => { addFiles(which, [...input.files]); input.value = ''; };
 }
 
 // ---------------------------------------------------------------- router

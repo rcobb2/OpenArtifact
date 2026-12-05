@@ -258,7 +258,10 @@ function startFakeModel() {
       const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
       modelRequests.push(body);
       const last = body.messages.at(-1).content;
-      const reply = /cut off/.test(last)
+      const lastText = typeof last === 'string' ? last : last.map((p) => p.text || '').join(' ');
+      const reply = /logo/.test(lastText)
+        ? 'Added your logo.\n```html\n<!doctype html><html><head><title>Logo</title></head><body><img id="l"><script>document.getElementById("l").src = foundry.asset(\'pixel.png\');</script></body></html>\n```'
+        : /cut off/.test(last)
         ? 'Starting.\n```html\n<!doctype html><title>Half'
         : /tracker/.test(last)
           ? 'Added a tracker.\n```html\n<!doctype html><title>Tracked</title><script src="https://evil.example/t.js"></script>\n```'
@@ -296,6 +299,7 @@ function startFakeHarness() {
       const list = await rpc(turn.mcp_url, 'tools/list', {}, 2);
       turn.tools = (list.result?.tools || []).map((t) => t.name);
       turn.serverName = init.result?.serverInfo?.name;
+      turn.filesSeen = (turn.files || []).map((f) => ({ name: f.name, isData: /^data:image\/png;base64,/.test(f.uri) }));
       sse('text', { delta: 'Working on it. ' });
       if (/attach/.test(turn.prompt)) {
         sse('tool_start', { id: 'ta', name: 'foundry_attach_sheet_data' });
@@ -1051,6 +1055,44 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const ns = await noStore.json();
       check('without Drive permission, saving explains and links to the consent, returning to the build',
         noStore.status === 403 && ns.link_url === `/link/google?tier=creator&return=${encodeURIComponent(`/studio#${olgaId}`)}`, JSON.stringify(ns));
+    }
+
+    console.log('\nstudio: pasted pictures');
+    {
+      const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      const { id } = await (await asJson('ivy@colgate.edu', '/studio/api/projects', { prompt: 'x' })).json();
+      const t = await (async () => {
+        const r = await fetch(`http://localhost:${PORTS.mcp}/studio/api/projects/${id}/turns`, {
+          method: 'POST', headers: { 'X-Forwarded-Email': 'ivy@colgate.edu', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: 'Put my logo on a page', attachments: [{ name: 'Pixel.PNG', data: PIXEL }] }),
+        });
+        const text = await r.text();
+        return [...text.matchAll(/event: (\w+)\ndata: (.*)\n/g)].map(([, e, d]) => ({ event: e, data: JSON.parse(d) }));
+      })();
+      const sent = modelRequests.at(-1).messages.at(-1).content;
+      check('the model gets the picture as an image part, named in the text',
+        Array.isArray(sent) && sent.some((p) => p.type === 'image_url' && p.image_url.url === PIXEL)
+        && /\[Attached: pixel\.png/.test(sent.find((p) => p.type === 'text').text), JSON.stringify(sent).slice(0, 300));
+      const done = t.find((e) => e.event === 'done')?.data;
+      const assets = (done?.version?.html || '').match(/<script type="application\/json" id="foundry-assets">([\s\S]*?)<\/script>/);
+      check('foundry.asset(name) gets the picture in the preview', assets && JSON.parse(assets[1])['pixel.png'] === PIXEL);
+      const proj = await (await asBrowser('ivy@colgate.edu', `/studio/api/projects/${id}`)).json();
+      check('the message remembers its attachments', JSON.stringify(proj.messages[0].attachments) === '["pixel.png"]');
+      const img = await asBrowser('ivy@colgate.edu', `/studio/api/projects/${id}/attachments/pixel.png`);
+      check('the owner can load the picture', img.status === 200 && img.headers.get('content-type') === 'image/png');
+      check('nobody else can', (await asBrowser('hank@colgate.edu', `/studio/api/projects/${id}/attachments/pixel.png`)).status === 404);
+      const bad = await asJson('ivy@colgate.edu', `/studio/api/projects/${id}/turns`, { prompt: 'x', attachments: [{ name: 'a.svg', data: 'data:image/svg+xml;base64,PHN2Zz4=' }] });
+      check('only JPEG, PNG, WebP and GIF are accepted', bad.status === 400);
+
+      const agentAs = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.agentMcp}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const { id: aid } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      await (await agentAs('erin@colgate.edu', `/studio/api/projects/${aid}/turns`, { method: 'POST',
+        body: JSON.stringify({ prompt: 'a page like this', attachments: [{ name: 'mock.png', data: PIXEL, note: 'frame 1 of 6 from demo.mov' }] }) })).text();
+      const turn = harnessTurns.at(-1);
+      check('in agent mode the harness gets the picture as a data: file',
+        JSON.stringify(turn.filesSeen) === '[{"name":"mock.png","isData":true}]' && /mock\.png \(frame 1 of 6 from demo\.mov\)/.test(turn.prompt), turn.prompt);
     }
 
     console.log('\nlinking: Docs connector');
