@@ -6,3 +6,4 @@ demo/.data/
 deploy/.env
 deploy/.env.tmp
 deploy/certs/
+__pycache__/

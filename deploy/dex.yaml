@@ -1,4 +1,4 @@
-# Dex — OIDC broker fronting Colgate's two identity providers.
+# Dex — OIDC broker fronting Colgate's Google Workspace sign-in.
 #
 # The dex image renders this file with gomplate before Dex reads it, so values
 # use {{ getenv "NAME" }}. Dex's own $VAR expansion does not cover the issuer
@@ -17,8 +17,8 @@ web:
   http: 0.0.0.0:5556
 
 oauth2:
-  # Both connectors are institutional, so the extra consent screen adds
-  # nothing. Dex still shows its own Google/Microsoft chooser.
+  # The connector is institutional, so the extra consent screen adds
+  # nothing.
   skipApprovalScreen: true
 
 expiry:
@@ -67,22 +67,3 @@ connectors:
       hostedDomains:
         - colgate.edu
       promptType: select_account
-
-  - type: microsoft
-    id: microsoft
-    name: "Colgate Microsoft Entra ID"
-    config:
-      clientID: {{ getenv "ENTRA_CLIENT_ID" | quote }}
-      clientSecret: {{ getenv "ENTRA_CLIENT_SECRET" | quote }}
-      # Pinning the tenant to Colgate's directory id restricts sign-in to
-      # institutional accounts; "common" or "organizations" would not.
-      tenant: {{ getenv "COLGATE_ENTRA_TENANT_ID" | quote }}
-      redirectURI: {{ getenv "PUBLIC_SCHEME" "https" }}://{{ getenv "FOUNDRY_HOST" }}/dex/callback
-      # Skips Microsoft's account picker for people already signed in with a
-      # Colgate account. (Note: a hint, not an enforcement — `tenant` above is
-      # what actually restricts who may sign in.)
-      domainHint: colgate.edu
-      # Dex reads the email from Microsoft Graph /me (mail, falling back to
-      # userPrincipalName), so the app registration needs User.Read and the
-      # directory must actually populate one of them — see README.
-      emailToLowercase: true

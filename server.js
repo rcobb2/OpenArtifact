@@ -38,12 +38,12 @@ const ADMINS = new Set((process.env.FOUNDRY_ADMINS || '')
 const INTERNAL_API_TOKEN = process.env.INTERNAL_API_TOKEN || '';
 /** Hosts a launch_url may point at. Deployed apps live on vendor runtimes. */
 const LAUNCH_HOSTS = new Set((process.env.LAUNCH_URL_HOSTS
-  || 'script.google.com,apps.powerapps.com,make.powerapps.com')
+  || 'script.google.com')
   .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
 /** Restore the old, unrestricted URL-import behaviour (localhost use only). */
 const ALLOW_PRIVATE_IMPORT = /^(1|true|yes)$/i.test(process.env.ALLOW_PRIVATE_IMPORT || '');
 
-const RUNTIMES = new Set(['static-preview', 'apps-script', 'power-apps']);
+const RUNTIMES = new Set(['static-preview', 'apps-script']);
 const DEPLOY_STATES = new Set(['none', 'pending', 'deployed', 'failed']);
 const LOCAL_USER = { email: '', name: 'local', isAdmin: true, isService: false, anonymous: true };
 

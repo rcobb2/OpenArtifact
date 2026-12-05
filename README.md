@@ -74,7 +74,7 @@ Move artifacts by dragging a card onto a folder in the sidebar, or via the Folde
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/me` | The signed-in identity, admin flag, and whether multi-user mode is on |
-| GET | `/api/artifacts?q=&tag=&folder=&owner=&runtime=` | List/search. `folder` = a folder id or `root` (unsorted); `q` searches across all folders; `owner=me` or an email; `runtime` = `static-preview`/`apps-script`/`power-apps` |
+| GET | `/api/artifacts?q=&tag=&folder=&owner=&runtime=` | List/search. `folder` = a folder id or `root` (unsorted); `q` searches across all folders; `owner=me` or an email; `runtime` = `static-preview`/`apps-script` |
 | POST | `/api/import` | **Universal import**: multipart file upload(s), JSON `{url}` or `{html}`, or raw `text/html` body; optional `title`, `tags`, `notes`, `folder_id` or `folder` path (auto-created) |
 | POST | `/api/artifacts` | Import (JSON `{html,title?,tags?,notes?,folder_id?}` or raw `text/html` body) |
 | POST | `/api/import-url` | Import from URL (`{"url":"https://…","folder_id?":…}`) — kept for back-compat; prefer `/api/import` |
@@ -100,11 +100,11 @@ Reach-the-vault caveat: Claude Code, Cowork, and other locally-running environme
 ## Multi-user mode — Colgate App Foundry
 
 > **Just want to look at it?** `node demo/run.js` stands the whole thing up on
-> <http://localhost:4747> with a fake IdP — no Google or Entra app registrations, no Docker, no
+> <http://localhost:4747> with a fake IdP — no Google app registrations, no Docker, no
 > config. See [`demo/README.md`](demo/README.md) for what's real and what's emulated.
 
 OpenArtifact also runs as a campus-wide gallery behind institutional SSO, indexing apps that are
-*deployed to* Google Apps Script or Power Platform rather than rendered here. Everything is
+*deployed to* Google Apps Script rather than rendered here. Everything is
 opt-in by environment variable — with none of these set, nothing below changes and the vault
 behaves exactly as described above.
 
@@ -113,7 +113,7 @@ behaves exactly as described above.
 | `TRUST_PROXY_AUTH=1` | Read the signed-in identity from `X-Forwarded-Email` / `X-Forwarded-User`. Unauthenticated requests get `401`. |
 | `FOUNDRY_ADMINS` | Comma-separated emails allowed to change global settings (git backup, Drive config) and to rename or delete shared folders. |
 | `INTERNAL_API_TOKEN` | Lets the publisher MCP import on a user's behalf with `Authorization: Bearer …`; such requests must name an `owner_email`. |
-| `LAUNCH_URL_HOSTS` | Hosts a `launch_url` may point at. Default: `script.google.com,apps.powerapps.com,make.powerapps.com`. |
+| `LAUNCH_URL_HOSTS` | Hosts a `launch_url` may point at. Default: `script.google.com`. |
 | `ALLOW_PRIVATE_IMPORT=1` | Disable the SSRF guard on URL import (single-user vaults only). |
 
 `TRUST_PROXY_AUTH` is only sound behind a proxy that **strips client-supplied** `X-Forwarded-*`

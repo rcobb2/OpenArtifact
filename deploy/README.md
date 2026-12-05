@@ -1,14 +1,13 @@
 # Colgate App Foundry — deployment
 
-Turns OpenArtifact into a campus discovery gallery at `https://<FOUNDRY_HOST>`, behind dual
-institutional SSO (Google Workspace **and** Microsoft Entra ID), with a publisher MCP that Claude
-for Enterprise calls to deploy generated apps onto Google's and Microsoft's runtimes.
+Turns OpenArtifact into a campus discovery gallery at `https://<FOUNDRY_HOST>`, behind
+institutional Google Workspace SSO, with a publisher MCP that Claude for Enterprise calls to deploy
+generated apps onto Google Apps Script.
 
 ```
                         ┌──────────────────── container host ────────────────────┐
  Browser (@colgate.edu) ┼─► caddy :443                                            │
                         │     ├─ /dex*     ─► dex ──► Google Workspace (hd lock)  │
-                        │     │                  └──► Microsoft Entra (tenant lock)│
                         │     ├─ /mcp*     ─► publisher-mcp ──► Apps Script API    │
                         │     ├─ /link/*   ─► publisher-mcp (Google consent)       │
  Claude for Enterprise ─┼─────┘                                                    │
@@ -21,7 +20,7 @@ valid `@colgate.edu` session.
 
 ---
 
-## 1. Register the two IdP clients
+## 1. Register the Google client
 
 **Google Cloud Console** (Colgate org) → APIs & Services → Credentials → *Create OAuth client ID*
 
@@ -37,19 +36,6 @@ valid `@colgate.edu` session.
   read-only set so the gallery can list the Apps Script projects they own or are shared on (Drive
   metadata only, never contents); people who publish also grant the two write scopes; people who
   connect Docs in the Studio grant the last three, so the agent can read their files.
-
-**Microsoft Entra admin center** → App registrations → *New registration*
-
-- Supported account types: **Single tenant**
-- Redirect URI (Web): `https://<FOUNDRY_HOST>/dex/callback`
-- API permissions: Microsoft Graph → **User.Read** (delegated), granted admin consent
-- Token configuration → Add optional claim → ID → check **`email`** and **`upn`**
-
-  Entra only emits `email` when the user object actually has a `mail` attribute. Dex reads
-  Graph `/me` and falls back to `userPrincipalName`, but oauth2-proxy's
-  `OAUTH2_PROXY_EMAIL_DOMAINS=colgate.edu` check needs *something* ending in `@colgate.edu`. If
-  your directory leaves `mail` empty for some accounts, add the `upn` claim and confirm it is the
-  `@colgate.edu` form rather than an `onmicrosoft.com` one.
 
 ## 2. DNS and certificate
 
@@ -114,9 +100,9 @@ curl -s https://<FOUNDRY_HOST>/dex/.well-known/openid-configuration | head -20
 Should return the OIDC discovery document with `"issuer": "https://<FOUNDRY_HOST>/dex"`. If this
 404s, something stripped the `/dex` prefix — see the note in `Caddyfile`.
 
-Then open `https://<FOUNDRY_HOST>` in a browser. Expect Dex's connector chooser with **both** a
-*Colgate Google Workspace* and a *Colgate Microsoft Entra ID* button. Sign in with each; after the
-redirect the gallery should show your address in the header chip.
+Then open `https://<FOUNDRY_HOST>` in a browser. Expect to land on Google's sign-in for
+*Colgate Google Workspace* (Dex has one connector, so it skips its chooser). After the redirect the
+gallery should show your address in the header chip.
 
 Confirm the identity actually reaches the gallery:
 
@@ -216,6 +202,5 @@ these lines.
 | 404 on `/dex/.well-known/openid-configuration` | the `/dex` prefix is being stripped — use `handle`, not `handle_path` |
 | oauth2-proxy exits with a discovery/timeout error | the caddy network alias is missing, or DNS for `FOUNDRY_HOST` does not resolve yet |
 | Redirect loop at sign-in | `OAUTH2_PROXY_REVERSE_PROXY` not `true`, so redirect URLs are built as `http://` |
-| Entra sign-in succeeds, then "unauthorized domain" | no `@colgate.edu` email claim — add the `email`/`upn` optional claims |
 | Caddy cannot get a certificate | inbound :80 blocked; switch to DNS-01 or `tls internal` (see `Caddyfile`) |
 | Apps Script publish fails with an opaque error | the user has not turned on the Apps Script API in their personal settings |

@@ -1,7 +1,7 @@
 # Colgate App Foundry — full stack.
 #
 #   Browser ──TLS──> caddy ──> oauth2-proxy ──> openartifact
-#                      │            └──> dex ──> Google Workspace / Entra ID
+#                      │            └──> dex ──> Google Workspace
 #                      └──/mcp──> publisher-mcp
 #
 # Only caddy publishes ports. Everything else is reachable solely on the
@@ -85,8 +85,8 @@ services:
       # Stamp the identity the gallery reads (TRUST_PROXY_AUTH=1).
       OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
       OAUTH2_PROXY_PASS_USER_HEADERS: "true"
-      # Dex itself renders the Google/Microsoft chooser, so skip oauth2-proxy's
-      # own interstitial button and go straight there.
+      # Dex has a single connector and sends people straight to Google, so
+      # skip oauth2-proxy's own interstitial button too.
       OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
     expose:
       - "4180"
@@ -110,7 +110,7 @@ services:
       TRUST_PROXY_AUTH: "1"
       FOUNDRY_ADMINS: "${FOUNDRY_ADMINS:-}"
       INTERNAL_API_TOKEN: "${PUBLISHER_INTERNAL_TOKEN:?}"
-      LAUNCH_URL_HOSTS: "${LAUNCH_URL_HOSTS:-script.google.com,apps.powerapps.com,make.powerapps.com}"
+      LAUNCH_URL_HOSTS: "${LAUNCH_URL_HOSTS:-script.google.com}"
     volumes:
       - gallery_data:/data
     networks:

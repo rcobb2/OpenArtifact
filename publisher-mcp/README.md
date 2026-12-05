@@ -57,7 +57,6 @@ Returns the gallery id and link, the deploy status, and a `launch_url` where one
 |---|---|
 | `static-preview` | **working** — gallery card only, no deployment |
 | `apps-script` | **scaffolded** — full call sequence written, guarded by `APPS_SCRIPT_LIVE` |
-| `power-apps` | **handoff by design** — returns the bundle and CLI commands |
 
 ### Apps Script
 
@@ -78,15 +77,6 @@ run the sequence by hand once, then set the flag.
 Two guardrails run *before* any network call and are covered by tests: the manifest must set
 `webapp.executeAs = "USER_ACCESSING"` (otherwise every viewer would run with the publisher's
 access to campus data) and `webapp.access = "DOMAIN"`.
-
-### Power Apps
-
-Not a stub to be filled in later — a deliberate handoff. Code Apps have no deployment REST API;
-publishing runs through a CLI, `pac code push` is preview and slated for replacement, the
-service-principal path returns 500s, and a service principal cannot create a new code app at all.
-So the tool returns the built bundle plus the exact `pac auth create --deviceCode` /
-`pac code init` / `pa app push` commands, and files the card as `pending`. Revisit when the npm
-CLI gains non-interactive auth.
 
 ## Environment
 

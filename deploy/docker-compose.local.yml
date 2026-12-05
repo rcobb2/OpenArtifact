@@ -1,5 +1,5 @@
-# Local smoke test on http://localhost:4747 against the real Google / Entra
-# clients. Start it with deploy/local-up.sh, not directly.
+# Local smoke test on http://localhost:4747 against the real Google
+# client. Start it with deploy/local-up.sh, not directly.
 #
 # The production stack assumes a public hostname with TLS. Locally the public
 # origin is http://localhost:4747, and "localhost" inside a container is that

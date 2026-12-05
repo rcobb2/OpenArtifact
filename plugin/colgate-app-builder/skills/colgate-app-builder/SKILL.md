@@ -1,6 +1,6 @@
 ---
 name: colgate-app-builder
-description: Build and publish Colgate University line-of-business web apps. Use whenever a Colgate user asks for a tool, dashboard, form, tracker, or internal app that touches campus data — Google Sheets, Drive, Gmail, Calendar, SharePoint, Dataverse, Outlook, or Teams — or asks to deploy, publish, or share an app with colleagues. Produces a React/TypeScript single-page app targeted at Google Apps Script or Power Apps Code Apps, with institutional sign-in enforced, and registers it in the Colgate App Foundry gallery.
+description: Build and publish Colgate University line-of-business web apps. Use whenever a Colgate user asks for a tool, dashboard, form, tracker, or internal app that touches campus data — Google Sheets, Drive, Docs, Gmail, or Calendar — or asks to deploy, publish, or share an app with colleagues. Produces a React/TypeScript single-page app targeted at Google Apps Script, with institutional sign-in enforced, and registers it in the Colgate App Foundry gallery.
 ---
 
 # Colgate App Builder
@@ -19,15 +19,11 @@ everything after it, so settle it explicitly — and if the request doesn't make
 | Signal | Runtime |
 |---|---|
 | Google Sheets, Drive, Docs, Gmail, Google Calendar, Google Forms | **Google Apps Script** |
-| SharePoint, Dataverse, Outlook/Exchange, Teams, Power Automate | **Power Apps Code Apps** |
 | No campus data at all — a calculator, a visualiser, a reference tool | **static-preview** (gallery only, no deployment) |
-
-If both could work, prefer the one holding the data the app actually reads. Moving data across
-the Google/Microsoft boundary is the thing to avoid, not the thing to build.
 
 ## 2. Build
 
-Both targets are React + TypeScript, built with Vite. Keep the UI in `src/`, keep every call to
+Apps are React + TypeScript, built with Vite. Keep the UI in `src/`, keep every call to
 campus data behind a thin, named service module, and keep the bundle self-contained.
 
 ### Design
@@ -95,33 +91,12 @@ appsscript.json   # manifest, including explicit oauthScopes
 
 Start from `../../templates/apps-script/`, relative to the directory containing this `SKILL.md`.
 
-### Power Apps Code Apps
-
-```
-src/              # React app
-power.config.json # app metadata
-.power/           # connector bindings written by `pa app add-data-source`
-```
-
-- Scaffold with `pac code init`, wire typed connectors with `pa app add-data-source`, build with
-  Vite.
-- Declare each connector the app binds, by name, in the scopes manifest.
-
-Start from `../../templates/power-apps/`, relative to the directory containing this `SKILL.md`.
-
-**Deployment is not yet automated for this target.** Power Apps Code Apps publish only through a
-CLI, and the service-principal path is unreliable in preview — so `publish_to_colgate_foundry`
-returns the built bundle plus the exact `pac code init` / `pa app push` commands for the user to
-run, and files the gallery card as `deploy_status: pending`. Say this plainly when you hand the
-app over; do not imply it is live.
-
 ## 3. Security guardrails
 
 These are not stylistic preferences. An app that breaks one of them should not be published.
 
 - **No hardcoded secrets.** No API keys, tokens, connection strings, or passwords in source — not
-  even placeholder-looking ones. Apps Script uses `PropertiesService`; Code Apps use connector
-  bindings. If a design seems to need a secret in the client, the design is wrong.
+  even placeholder-looking ones. Apps Script uses `PropertiesService`. If a design seems to need a secret in the client, the design is wrong.
 - **No arbitrary third-party scripts.** External `<script>` and `<link>` may only load from
   `cdnjs.cloudflare.com`, `cdn.jsdelivr.net/npm/`, or `unpkg.com`, pinned to an exact version.
   Prefer bundling the dependency outright.
@@ -135,8 +110,8 @@ These are not stylistic preferences. An app that breaks one of them should not b
 
 ## 4. Produce a scopes manifest
 
-Before publishing, list every Workspace or M365 permission the app requests, with a plain-English
-reason for each. This is what a reviewer reads to decide whether the app is reasonable.
+Before publishing, list every Workspace permission the app requests, with a plain-English reason
+for each. This is what a reviewer reads to decide whether the app is reasonable.
 
 ```
 https://www.googleapis.com/auth/spreadsheets   — read and write the roster sheet
@@ -166,8 +141,8 @@ publish_to_colgate_foundry({
 })
 ```
 
-- `runtime` is `apps-script`, `power-apps`, or `static-preview`.
-- `files` keys are the deployed filenames; for `power-apps`, send the built `dist/` contents.
+- `runtime` is `apps-script` or `static-preview`.
+- `files` keys are the deployed filenames.
 - The tool returns a `launch_url` for Apps Script deployments and a gallery link for all of them.
 
 To revise an app you already published in this conversation, call `list_my_foundry_apps` to find
@@ -187,5 +162,5 @@ One short paragraph: what it does, where it runs, what it can touch, and the lau
 > Launch: `https://script.google.com/a/macros/colgate.edu/s/…/exec` ·
 > Gallery: `https://foundry.colgate.edu`
 
-If deployment failed or is pending, say so in that same paragraph. Never describe an app as
-deployed when the tool reported `pending`.
+If deployment failed, say so in that same paragraph. Never describe an app as deployed unless
+the tool reported `deployed`.

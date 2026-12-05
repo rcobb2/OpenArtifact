@@ -2,8 +2,8 @@
 /**
  * Runtime deployment.
  *
- * STATUS: both paths are scaffolded, not live. The Apps Script call sequence
- * below is written out in full and guarded by a single NOT_IMPLEMENTED switch;
+ * STATUS: scaffolded, not live. The Apps Script call sequence below is
+ * written out in full and guarded by a single NOT_IMPLEMENTED switch;
  * everything around it — identity, token acquisition, gallery registration —
  * is complete and exercised. Flip APPS_SCRIPT_LIVE=1 once the Colgate Google
  * client exists and the sequence has been run by hand once.
@@ -179,35 +179,6 @@ async function findDeployment(accessToken, scriptId, launchUrl) {
     || null;
 }
 
-/**
- * Power Apps Code Apps: build the handoff, don't pretend to deploy.
- *
- * There is no REST API for Code Apps — publishing runs through a CLI, the
- * service-principal path returns 500s while `pac code push` is in preview, and
- * a service principal cannot create a new code app at all (a maker must run
- * `pac code init` first). So this returns the exact commands instead, and the
- * gallery card is filed as `pending` rather than claiming the app is live.
- */
-function buildPowerAppsBundle({ title, files }) {
-  const names = Object.keys(files);
-  const slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app';
-  return {
-    fileCount: names.length,
-    instructions:
-      `Power Apps Code Apps have no deployment API, so this one needs three commands run `
-      + `locally, signed in as yourself:\n\n`
-      + `  pac auth create --deviceCode\n`
-      + `  pac code init --displayName ${JSON.stringify(title)}\n`
-      + `  npm run build && pa app push\n\n`
-      + `Files in the bundle: ${names.join(', ')}\n\n`
-      + `The gallery card is filed as "pending". Once the app is live, set its launch URL:\n`
-      + `  curl -X PATCH https://foundry.colgate.edu/api/artifacts/<id> \\\n`
-      + `    -H 'Content-Type: application/json' \\\n`
-      + `    -d '{"launch_url":"https://apps.powerapps.com/play/e/<env>/a/<app>","deploy_status":"deployed"}'\n\n`
-      + `Suggested project directory: ${slug}/`,
-  };
-}
-
 /** Apps Script's file list back into our filename map (inverse of toScriptFiles). */
 function fromScriptFiles(scriptFiles = []) {
   const out = {};
@@ -300,6 +271,6 @@ async function enableEmbedding({ accessToken, scriptId, launchUrl }) {
 }
 
 module.exports = {
-  deployAppsScript, deployExistingProject, enableEmbedding, buildPowerAppsBundle, toScriptFiles, fromScriptFiles,
+  deployAppsScript, deployExistingProject, enableEmbedding, toScriptFiles, fromScriptFiles,
   assertSafeManifest,
 };

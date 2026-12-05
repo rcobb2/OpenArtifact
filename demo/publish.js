@@ -99,10 +99,9 @@ async function main() {
       title = title || await rl.question(`  app title: `) || 'Untitled App';
       if (!runtime) {
         console.log(`\n  1. apps-script    ${D}Google Sheets/Drive/Gmail — deploys (simulated)${O}`);
-        console.log(`  2. power-apps     ${D}SharePoint/Dataverse — returns CLI handoff${O}`);
-        console.log(`  3. static-preview ${D}no campus data — gallery card only${O}`);
-        const r = await rl.question(`\n  runtime [1-3]: `);
-        runtime = { 1: 'apps-script', 2: 'power-apps', 3: 'static-preview' }[parseInt(r, 10)] || 'apps-script';
+        console.log(`  2. static-preview ${D}no campus data — gallery card only${O}`);
+        const r = await rl.question(`\n  runtime [1-2]: `);
+        runtime = { 1: 'apps-script', 2: 'static-preview' }[parseInt(r, 10)] || 'apps-script';
       }
     }
     rl.close();
@@ -119,7 +118,7 @@ async function main() {
 
   const scopes = runtime === 'apps-script'
     ? ['https://www.googleapis.com/auth/spreadsheets']
-    : runtime === 'power-apps' ? ['SharePoint.Read'] : [];
+    : [];
 
   const r = await rpc(token, 'tools/call', {
     name: 'publish_to_colgate_foundry',

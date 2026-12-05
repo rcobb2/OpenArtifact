@@ -26,7 +26,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
-const { deployAppsScript, deployExistingProject, enableEmbedding, buildPowerAppsBundle } = require('./deploy.js');
+const { deployAppsScript, deployExistingProject, enableEmbedding } = require('./deploy.js');
 const { discoverProjects, searchDrive, readDoc, readSheet, readSheetData, readSlides, GoogleError } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
@@ -86,7 +86,7 @@ function linkScopes(email, tier, connect) {
 /** Only same-site paths may be returned to after linking. */
 const safeReturn = (r) => (typeof r === 'string' && /^\/(?!\/)[\w\-./?#=&%]*$/.test(r) ? r : null);
 
-const RUNTIMES = new Set(['apps-script', 'power-apps', 'static-preview']);
+const RUNTIMES = new Set(['apps-script', 'static-preview']);
 
 /** Demo mode — see demo/README.md. Never set this in a real deployment. */
 const DEMO = /^(1|true|yes)$/i.test(process.env.FOUNDRY_DEMO || '');
@@ -139,7 +139,7 @@ async function galleryPublish({ ownerEmail, title, description, runtime, scopes,
       title,
       notes: description || '',
       tags: tags || ['claude', runtime],
-      folder: folder || `Foundry/${runtime === 'apps-script' ? 'Apps Script' : runtime === 'power-apps' ? 'Power Apps' : 'Previews'}`,
+      folder: folder || `Foundry/${runtime === 'apps-script' ? 'Apps Script' : 'Previews'}`,
       owner_email: ownerEmail,
       runtime,
       scopes,
@@ -174,10 +174,8 @@ const TOOLS = [
   {
     name: 'publish_to_colgate_foundry',
     description:
-      'Deploy a generated app to a Colgate runtime (Google Apps Script or Power Apps Code Apps) '
-      + 'as the signed-in user, and register it in the App Foundry gallery. Returns the launch URL '
-      + 'and gallery link. For power-apps, returns a bundle plus the CLI commands to run, since '
-      + 'that runtime has no deployment API yet.',
+      'Deploy a generated app to a Colgate runtime (Google Apps Script) as the signed-in user, '
+      + 'and register it in the App Foundry gallery. Returns the launch URL and gallery link.',
     inputSchema: {
       type: 'object',
       required: ['title', 'runtime', 'files'],
@@ -187,13 +185,13 @@ const TOOLS = [
         runtime: { type: 'string', enum: [...RUNTIMES], description: 'Target runtime.' },
         scopes: {
           type: 'array', items: { type: 'string' },
-          description: 'Every Workspace/M365 permission the app requests.',
+          description: 'Every Workspace permission the app requests.',
         },
         files: {
           type: 'object',
           description:
             'Deployed filenames to contents. Apps Script expects index.html, Code.gs and '
-            + 'appsscript.json; power-apps expects the built dist/ contents.',
+            + 'appsscript.json.',
           additionalProperties: { type: 'string' },
         },
         replaces: {
@@ -291,10 +289,6 @@ async function callTool(name, args, user) {
       : `${result.updated ? `Updated` : 'Deployed'} to Apps Script as ${user.email}, `
         + `domain-restricted, executing as the viewer.`
         + (result.updated ? ` Now version ${result.versionNumber}; the launch URL is unchanged.` : '');
-  } else if (runtime === 'power-apps') {
-    const result = buildPowerAppsBundle({ title, files });
-    deployStatus = 'pending';
-    note = result.instructions;
   }
 
   if (replaces) await galleryDelete(replaces);

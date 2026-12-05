@@ -508,24 +508,11 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('rejects access ANYONE', /DOMAIN/.test(threw), threw);
     }
 
-    console.log('\npublish: power-apps (pending handoff)');
-    {
-      const r = await toolCall(good, 'publish_to_colgate_foundry', {
-        title: 'Facilities Triage', runtime: 'power-apps',
-        scopes: ['SharePoint.Read'],
-        files: { 'index.html': '<html><body>built</body></html>', 'assets/app.js': 'console.log(1)' },
-      });
-      const out = JSON.parse(textOf(r) || '{}');
-      check('files the card as pending', out.deploy_status === 'pending', textOf(r));
-      check('no launch_url yet', out.launch_url === null);
-      check('hands back the pac commands', /pac code init/.test(out.note || ''), (out.note || '').slice(0, 120));
-    }
-
     console.log('\nlist_my_foundry_apps');
     {
       const r = await toolCall(good, 'list_my_foundry_apps', {});
       const rows = JSON.parse(textOf(r) || '[]');
-      check('lists exactly alice\'s two cards', rows.length === 2, textOf(r));
+      check('lists exactly alice\'s one card', rows.length === 1, textOf(r));
       check('includes runtime and deploy status',
         rows.every((x) => x.runtime && x.deploy_status), textOf(r));
 
@@ -554,7 +541,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const out = JSON.parse(textOf(r) || '{}');
       check('creates a new card', !!out.gallery_id && out.gallery_id !== staticId);
       const rows = JSON.parse(textOf(await toolCall(good, 'list_my_foundry_apps', {})) || '[]');
-      check('old card is gone, not duplicated', rows.length === 2, JSON.stringify(rows.map((x) => x.title)));
+      check('old card is gone, not duplicated', rows.length === 1, JSON.stringify(rows.map((x) => x.title)));
     }
 
     console.log('\ndiscovery: Apps Script projects from Google');

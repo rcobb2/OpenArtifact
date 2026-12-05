@@ -183,7 +183,6 @@
     letter-spacing: .5px; flex: none; border: 1px solid;
   }
   .runtime-badge.apps-script { background: rgba(104,169,122,.15); color: #68a97a; border-color: rgba(104,169,122,.35); }
-  .runtime-badge.power-apps  { background: rgba(110,152,214,.15); color: #6e98d6; border-color: rgba(110,152,214,.35); }
   .launch-panel {
     position: relative; aspect-ratio: 4 / 3; flex: none; display: flex;
     flex-direction: column; align-items: center; justify-content: center; gap: 10px;
@@ -807,27 +806,27 @@ function renderTags(counts) {
   }
 }
 
-const RUNTIME_LABEL = { 'apps-script': 'APPS SCRIPT', 'power-apps': 'POWER APPS' };
-const RUNTIME_GLYPH = { 'apps-script': '🅖', 'power-apps': '🅜' };
+const RUNTIME_LABEL = { 'apps-script': 'APPS SCRIPT' };
+const RUNTIME_GLYPH = { 'apps-script': '🅖' };
 
 /**
  * Stored HTML runs in an opaque-origin sandbox. A deployed app instead runs
  * live from its vendor runtime, which needs its own origin and cookies to see
- * the viewer's Google or Microsoft sign-in, and popups for first-run consent.
+ * the viewer's Google sign-in, and popups for first-run consent.
  * launch_url is already restricted to LAUNCH_URL_HOSTS by the server.
  */
 const STORED_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads';
 const LIVE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups '
   + 'allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation';
 
-const RUNTIME_NAME = { 'apps-script': 'Google Apps Script', 'power-apps': 'Power Apps' };
+const RUNTIME_NAME = { 'apps-script': 'Google Apps Script' };
 const isLiveApp = (a) => a.runtime && a.runtime !== 'static-preview';
 const viewUrl = (a) => (isLiveApp(a) ? a.launch_url : '/raw/' + a.id);
 
 
 /**
  * Stored HTML previews from /raw in the opaque sandbox. A deployed app's code
- * runs on Google's or Microsoft's runtime, so its thumbnail is the live app,
+ * runs on Google's runtime, so its thumbnail is the live app,
  * loaded as the viewer, with a Launch button over it. Until it has a launch
  * URL there is nothing to show but its status.
  */

@@ -115,8 +115,8 @@ async function verifyDexToken(token, { issuer, audience, allowedDomain }) {
   if (allowedDomain && !email.endsWith('@' + allowedDomain)) {
     throw new Error(`${email} is not a @${allowedDomain} account`);
   }
-  // Dex sets email_verified from the upstream provider; both Google (with
-  // hostedDomains) and Entra (single-tenant) vouch for the address.
+  // Dex sets email_verified from the upstream provider; Google (with
+  // hostedDomains) vouches for the address.
   if (claims.email_verified === false) throw new Error(`${email} is not verified`);
 
   return { email, name: claims.name || email, sub: claims.sub };

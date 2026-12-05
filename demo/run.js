@@ -5,7 +5,7 @@
  *
  *   node demo/run.js        →  http://localhost:4747
  *
- * Stands up the whole Foundry on one port with no Google or Entra app
+ * Stands up the whole Foundry on one port with no Google app
  * registrations, no Docker, and no configuration.
  *
  * What is REAL here (the code that ships):
@@ -18,10 +18,10 @@
  *   - Caddy + oauth2-proxy: the reverse proxy below strips client-supplied
  *     identity headers and injects the session's, exactly as deploy/Caddyfile
  *     and oauth2-proxy do
- *   - Dex: a sign-in chooser and a local JWKS that signs real tokens
+ *   - Dex: a sign-in page and a local JWKS that signs real tokens
  *   - Google: the consent screen and the Apps Script deployment are simulated
  *
- * So the trust boundaries behave as designed; only the two external IdPs and
+ * So the trust boundaries behave as designed; only Google sign-in and
  * Google's deployment API are stood in for.
  */
 
@@ -47,12 +47,12 @@ const DATA = KEEP
   : fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-demo-'));
 
 // --------------------------------------------------------------- personas
-// Stand-ins for the people who would sign in through Google or Entra.
+// Stand-ins for the people who would sign in through Google.
 const PEOPLE = [
-  { email: 'rcobb@colgate.edu',     name: 'Ross Cobb',      role: 'ITS — Foundry administrator', idp: 'microsoft', admin: true },
-  { email: 'jhartman@colgate.edu',  name: 'Jo Hartman',     role: 'Faculty — Biology',           idp: 'google' },
-  { email: 'mlopez@colgate.edu',    name: 'Marisol Lopez',  role: 'Staff — Registrar',           idp: 'microsoft' },
-  { email: 'awu@colgate.edu',       name: 'Alex Wu',        role: 'Student — Library assistant', idp: 'google' },
+  { email: 'rcobb@colgate.edu',     name: 'Ross Cobb',      role: 'ITS — Foundry administrator', admin: true },
+  { email: 'jhartman@colgate.edu',  name: 'Jo Hartman',     role: 'Faculty — Biology' },
+  { email: 'mlopez@colgate.edu',    name: 'Marisol Lopez',  role: 'Staff — Registrar' },
+  { email: 'awu@colgate.edu',       name: 'Alex Wu',        role: 'Student — Library assistant' },
 ];
 const ADMINS = PEOPLE.filter((p) => p.admin).map((p) => p.email).join(',');
 const personFor = (email) => PEOPLE.find((p) => p.email === email);
@@ -107,13 +107,6 @@ const CSS = `
   h1{font-size:15px;font-weight:700;display:inline}
   .sub{color:var(--muted);font-size:12px;margin-top:6px}
   .box-body{padding:20px 24px}
-  .idp{display:flex;align-items:center;gap:12px;width:100%;padding:13px 16px;margin-bottom:10px;
-       border:1px solid var(--border);border-radius:3px;background:var(--panel2);color:var(--text);
-       font:inherit;cursor:pointer;text-decoration:none;text-align:left}
-  .idp:hover{border-color:var(--accent);color:var(--accent)}
-  .idp .g{width:20px;height:20px;border-radius:3px;display:grid;place-items:center;font-size:11px;font-weight:800;flex:none}
-  .idp .g.google{background:#68a97a;color:#0d0d0d}
-  .idp .g.microsoft{background:#6e98d6;color:#0d0d0d}
   .person{display:flex;align-items:center;gap:12px;width:100%;padding:11px 14px;margin-bottom:8px;
           border:1px solid var(--border);border-radius:3px;background:var(--panel2);color:var(--text);
           font:inherit;cursor:pointer;text-decoration:none}
@@ -135,53 +128,30 @@ const shell = (title, body) => `<!doctype html><html lang="en"><head><meta chars
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
 <style>${CSS}</style></head><body>${body}</body></html>`;
 
-const chooserPage = (rd) => shell('Sign in — Colgate App Foundry', `
+// Dex has one connector, so it skips its chooser and goes straight to Google;
+// here Google's account picker is a list of sample people.
+const peoplePage = (rd) => shell('Choose an account', `
 <div class="box">
   <div class="box-head">
-    <span class="mark">&#9654;</span><h1>Colgate App Foundry</h1>
-    <div class="sub">Sign in to continue to the app gallery</div>
-  </div>
-  <div class="box-body">
-    <a class="idp" href="/demo/idp?idp=google&rd=${encodeURIComponent(rd)}">
-      <span class="g google">G</span><span>Colgate Google Workspace</span>
-    </a>
-    <a class="idp" href="/demo/idp?idp=microsoft&rd=${encodeURIComponent(rd)}">
-      <span class="g microsoft">M</span><span>Colgate Microsoft Entra ID</span>
-    </a>
-    <div class="note">
-      This is Dex's connector chooser. In a real deployment these buttons go to Google
-      (locked to <code>hostedDomains: colgate.edu</code>) and to Entra (locked to Colgate's
-      tenant id). Here they lead to a list of sample people instead, so you can explore
-      without app registrations.
-    </div>
-  </div>
-</div>`);
-
-const peoplePage = (idp, rd) => {
-  const list = PEOPLE.filter((p) => p.idp === idp);
-  return shell('Choose an account', `
-<div class="box">
-  <div class="box-head">
-    <span class="mark">&#9654;</span><h1>${idp === 'google' ? 'Colgate Google Workspace' : 'Colgate Microsoft Entra ID'}</h1>
+    <span class="mark">&#9654;</span><h1>Colgate Google Workspace</h1>
     <div class="sub">Choose an account to continue</div>
   </div>
   <div class="box-body">
-    ${list.map((p) => `
+    ${PEOPLE.map((p) => `
       <a class="person" href="/demo/signin?email=${encodeURIComponent(p.email)}&rd=${encodeURIComponent(rd)}">
         <span class="av">${esc(p.name.split(' ').map((w) => w[0]).join(''))}</span>
         <span class="who"><span class="nm">${esc(p.name)}</span><br><span class="rl">${esc(p.role)}</span></span>
         ${p.admin ? '<span class="badge">ADMIN</span>' : ''}
       </a>`).join('')}
     <div class="note">
-      Every account here is <code>@colgate.edu</code>. A personal Gmail or an outside tenant
-      never reaches this screen in the real stack — Dex rejects it during the handshake, before
-      oauth2-proxy's domain check even runs.
+      Every account here is <code>@colgate.edu</code>. A personal Gmail never gets through in
+      the real stack — Dex's <code>hostedDomains: colgate.edu</code> rejects it during the
+      handshake, before oauth2-proxy's domain check even runs.
       <br><br>Only <b>Ross Cobb</b> is in <code>FOUNDRY_ADMINS</code>; sign in as someone else to
       see the admin-only controls disappear.
     </div>
   </div>
 </div>`);
-};
 
 // ------------------------------------------------------------ child servers
 function start(name, file, env) {
@@ -268,11 +238,7 @@ const proxy = http.createServer((req, res) => {
 
   // --- demo control plane
   if (p === '/demo/signout') return redirect(res, '/', 'foundry_demo=; Max-Age=0; Path=/');
-  if (p === '/demo/switch') return page(res, 200, chooserPage(url.searchParams.get('rd') || '/'));
-  if (p === '/demo/idp') {
-    return page(res, 200, peoplePage(url.searchParams.get('idp') === 'microsoft' ? 'microsoft' : 'google',
-      url.searchParams.get('rd') || '/'));
-  }
+  if (p === '/demo/switch') return page(res, 200, peoplePage(url.searchParams.get('rd') || '/'));
   if (p === '/demo/signin') {
     const email = url.searchParams.get('email') || '';
     if (!personFor(email)) return page(res, 400, shell('Unknown account', '<div class="box"><div class="box-body">Unknown demo account.</div></div>'));
@@ -299,7 +265,7 @@ const proxy = http.createServer((req, res) => {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: 'Not authenticated' }));
     }
-    return page(res, 200, chooserPage(req.url));
+    return page(res, 200, peoplePage(req.url));
   }
   const person = personFor(email);
   const identity = {
@@ -344,10 +310,6 @@ const SEEDS = [
     description: 'Lets students claim a weekly lab slot; writes straight to the section Sheet.',
     scopes: ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/calendar.readonly'],
     files: appsScriptFiles('Lab Section Signup', '<h1>Lab Signup</h1>') },
-  { as: 'rcobb@colgate.edu', title: 'Facilities Ticket Triage', runtime: 'power-apps',
-    description: 'Triages work orders from the SharePoint list and routes them by building.',
-    scopes: ['SharePoint.Read', 'Office365Users.Read'],
-    files: { 'index.html': '<!doctype html><html><head><title>Facilities Ticket Triage</title></head><body><h1>Triage</h1></body></html>' } },
   { as: 'awu@colgate.edu', title: 'Reserve Shelf Checker', runtime: 'static-preview',
     description: 'Looks up which course reserves are on the shelf. No campus data.',
     scopes: [],
@@ -422,7 +384,7 @@ ${BOLD}Colgate App Foundry — demo${OFF}
   ${ACC}${ORIGIN}${OFF}
 
 ${BOLD}Try this${OFF}
-  1. Open the link. You get Dex's connector chooser — pick Google or Microsoft.
+  1. Open the link. You get a stand-in for Google's account picker.
   2. Sign in as ${BOLD}Ross Cobb${OFF} (admin): Backup, Drive and the folder ＋ are there.
   3. ${ORIGIN}/demo/switch — sign in as ${BOLD}Alex Wu${OFF}: those controls are gone,
      and so is the ability to edit anyone else's app.
