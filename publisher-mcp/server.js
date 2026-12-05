@@ -574,6 +574,16 @@ const handleStudio = createStudio({
   // the person has not granted what it needs, so the agent can say how to
   // connect instead of failing.
   google: studioGoogle(),
+  // Publishing a Studio build as an Apps Script app, as its owner.
+  apps: {
+    canPublish: (email) => hasScopes(email, CAN_PUBLISH),
+    linkUrl: (email, ret) => `/link/google?tier=creator${ret ? `&return=${encodeURIComponent(ret)}` : ''}`,
+    async deploy(email, { title, files, parentId, previous }) {
+      const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
+      if (!token) throw new Error('Your Google account is not linked. Connect it from the gallery, then publish again.');
+      return deployAppsScript({ accessToken: token, title, files, parentId, previous });
+    },
+  },
   // Where the agent harness reaches the Studio tools.
   mcpBase: (process.env.STUDIO_MCP_BASE || `${PUBLIC_BASE}/studio-mcp`).replace(/\/$/, ''),
 });

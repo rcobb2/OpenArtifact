@@ -96,7 +96,7 @@ async function api(accessToken, method, path, body) {
  *   https://www.googleapis.com/auth/script.projects
  *   https://www.googleapis.com/auth/script.deployments
  */
-async function deployAppsScript({ accessToken, title, files, previous }) {
+async function deployAppsScript({ accessToken, title, files, previous, parentId = null }) {
   assertSafeManifest(files);
   const scriptFiles = toScriptFiles(files);
 
@@ -129,9 +129,18 @@ async function deployAppsScript({ accessToken, title, files, previous }) {
   }
 
   // 1. Create the project, or reuse the one a revision replaces so the
-  //    launch URL people already have keeps working.
-  const scriptId = previous?.scriptId
-    || (await api(accessToken, 'POST', '/projects', { title })).scriptId;
+  //    launch URL people already have keeps working. With parentId the
+  //    project lives inside that Doc or Sheet, so sharing the file shares the
+  //    app; that needs edit access to the file, so fall back to standalone.
+  let boundTo = null;
+  let scriptId = previous?.scriptId;
+  if (!scriptId && parentId) {
+    try {
+      scriptId = (await api(accessToken, 'POST', '/projects', { title, parentId })).scriptId;
+      boundTo = parentId;
+    } catch { /* not an editor of the file: standalone below */ }
+  }
+  if (!scriptId) scriptId = (await api(accessToken, 'POST', '/projects', { title })).scriptId;
 
   // 2. Push the bundle.
   await api(accessToken, 'PUT', `/projects/${scriptId}/content`, { files: scriptFiles });
@@ -158,7 +167,7 @@ async function deployAppsScript({ accessToken, title, files, previous }) {
 
   return {
     scriptId, deploymentId: deployment.deploymentId, versionNumber: version.versionNumber,
-    launchUrl, updated: Boolean(existing),
+    launchUrl, updated: Boolean(existing), boundTo,
   };
 }
 

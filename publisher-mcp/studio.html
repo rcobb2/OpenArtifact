@@ -127,6 +127,9 @@
   .checkbar ul { margin: 0; padding-left: 18px; flex: 1; }
   .databar { display: none; padding: 7px 14px; background: rgba(229,192,123,.08); color: var(--warn); font-size: 12px; border-bottom: 1px solid rgba(229,192,123,.3); }
   .databar.on { display: block; }
+  .livebar { display: none; padding: 7px 14px; background: rgba(93,228,199,.06); color: var(--ok); font-size: 12px; border-bottom: 1px solid rgba(93,228,199,.25); }
+  .livebar.on { display: block; }
+  .livebar a { color: inherit; }
   .databar a { color: inherit; }
   .canvas { flex: 1; min-height: 0; display: flex; justify-content: center; background: var(--panel); overflow: auto; }
   .canvas iframe { border: 0; background: #fff; width: 100%; height: 100%; }
@@ -199,10 +202,12 @@
       <span class="spacer" style="flex:1"></span>
       <button class="btn ghost" id="reloadBtn" title="Reload the preview">⟳</button>
       <button class="btn ghost" id="wideBtn" title="Hide the chat">⛶</button>
-      <button class="btn primary" id="saveBtn" disabled>Save to gallery</button>
+      <button class="btn" id="saveBtn" disabled title="Save this version, with a snapshot of its data, to the gallery">Save snapshot</button>
+      <button class="btn primary" id="publishBtn" disabled title="Publish as a Google Apps Script app that reads its data live, as each viewer">Publish as Google app</button>
     </div>
     <div class="checkbar" id="checkbar"><ul id="checkList"></ul><button class="btn" id="fixBtn">Fix it</button></div>
     <div class="databar" id="databar"></div>
+    <div class="livebar" id="livebar"></div>
     <div class="canvas" id="canvas"></div>
   </div>
 </section>
@@ -354,8 +359,18 @@ $('#versionSel').onchange = () => selectVersion(S.project.versions.find((v) => v
 function selectVersion(v) {
   S.version = v;
   if (v) $('#versionSel').value = String(v.n);
+  const app = S.project.app;
+  $('#saveBtn').hidden = Boolean(app);
   $('#saveBtn').disabled = !v || !v.check?.ok || S.busy;
-  $('#saveBtn').textContent = S.project.gallery_id ? 'Update in gallery' : 'Save to gallery';
+  $('#saveBtn').textContent = S.project.gallery_id ? 'Update snapshot' : 'Save snapshot';
+  $('#publishBtn').disabled = !v || !v.check?.ok || S.busy;
+  $('#publishBtn').textContent = app ? 'Update Google app' : 'Publish as Google app';
+  $('#livebar').classList.toggle('on', Boolean(app));
+  $('#livebar').innerHTML = app
+    ? `Live as a Google app (version ${app.version}${app.bound_to ? ', inside its sheet: sharing the sheet shares the app' : ''}). `
+      + `<a href="${esc(app.launch_url)}" target="_blank" rel="noopener">Open \u2197</a>`
+      + (app.version !== v?.n ? ' \u00b7 This preview is a newer version than what\u2019s live.' : '')
+    : '';
   const bad = v && v.check && !v.check.ok;
   $('#checkbar').classList.toggle('on', Boolean(bad));
   $('#checkList').innerHTML = bad ? v.check.errors.map((e) => `<li>${esc(e)}</li>`).join('') : '';
@@ -436,6 +451,7 @@ function setBusy(on) {
   $('#turnBtn').disabled = on;
   $('#fixBtn').disabled = on;
   $('#saveBtn').disabled = on || !S.version || !S.version.check?.ok;
+  $('#publishBtn').disabled = on || !S.version || !S.version.check?.ok;
   $('#turnHint').textContent = on ? 'Working…' : 'Enter to send';
 }
 
@@ -589,6 +605,32 @@ $('#saveBtn').onclick = async () => {
     toast(esc(err.message) + (err.data?.errors ? '<br>' + err.data.errors.map(esc).join('<br>') : ''), true);
   } finally {
     $('#saveBtn').disabled = !S.version?.check?.ok;
+  }
+};
+
+$('#publishBtn').onclick = async () => {
+  if (!S.version) return;
+  const sets = S.project.datasets || [];
+  const update = Boolean(S.project.app);
+  if (!confirm((update ? 'Update the live Google app to this version?\n\n' : 'Publish this as a Google app?\n\n')
+    + 'It runs on Google Apps Script as whoever opens it, restricted to colgate.edu.'
+    + (sets.length ? ` It reads ${sets.map((d) => `\u201c${d.source}\u201d`).join(', ')} live, so each person sees only what the sheet\u2019s own Google sharing allows. No copy of the data goes into the gallery.` : '')
+    + '\n\nFirst-time viewers approve its Google permissions once.')) return;
+  $('#publishBtn').disabled = true;
+  $('#publishBtn').textContent = 'Publishing\u2026';
+  try {
+    const r = await post(`/studio/api/projects/${S.project.id}/publish`, { version: S.version.n });
+    S.project.app = r;
+    S.project.gallery_id = r.gallery_id;
+    toast(`${r.updated ? 'Updated' : 'Published'}: version ${r.version} is live. <a href="${esc(r.launch_url)}" target="_blank" rel="noopener">Open \u2197</a>`);
+  } catch (err) {
+    if (err.data?.link_url) {
+      toast(esc(err.message) + ` <a href="${esc(err.data.link_url)}">Allow it \u2192</a>`, true);
+    } else {
+      toast(esc(err.message) + (err.data?.errors ? '<br>' + err.data.errors.map(esc).join('<br>') : ''), true);
+    }
+  } finally {
+    selectVersion(S.version);
   }
 };
 

@@ -171,6 +171,10 @@ function startFakeGoogle() {
           { pageElements: [t('Welcome'), t('Agenda for the day')], slideProperties: { notesPage: { pageElements: [t('Smile')] } } },
           { pageElements: [t('Questions?')] }] });
       }
+      if (url.pathname === '/script/projects' && req.method === 'POST') {
+        const { parentId } = JSON.parse(body || '{}');
+        return send(200, { scriptId: parentId ? `bound_${parentId}` : 'standaloneScript_aaaaaaaaaa' });
+      }
       const m = url.pathname.match(/^\/script\/projects\/([^/]+)(\/.*)?$/);
       if (!m) return send(404, { error: { message: 'no route' } });
       const [, id, rest = ''] = m;
@@ -190,7 +194,9 @@ function startFakeGoogle() {
       if (rest === '/content' && req.method === 'PUT') return send(200, {});
       if (rest === '/versions' && req.method === 'POST') return send(200, { versionNumber: 7 });
       if (rest === '/deployments' && req.method === 'POST') {
-        return send(200, webApp(7, 'dNew', 'DOMAIN', 'USER_ACCESSING'));
+        const created = webApp(7, 'dNew', 'DOMAIN', 'USER_ACCESSING');
+        if (!DEPLOYMENTS[id]) DEPLOYMENTS[id] = [HEAD, created]; // so a later update finds it
+        return send(200, created);
       }
       const dm = rest.match(/^\/deployments\/([^/]+)$/);
       if (dm && req.method === 'PUT') return send(200, webApp(7, dm[1], 'DOMAIN', 'USER_ACCESSING'));
@@ -384,6 +390,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     GOOGLE_SHEETS_API: `http://localhost:${PORTS.google}/sheets`,
     GOOGLE_SLIDES_API: `http://localhost:${PORTS.google}/slides`,
     STUDIO_MODEL: 'openai/fake', STUDIO_AGENT_URL: `http://localhost:${PORTS.harness}/v1/agent`,
+    APPS_SCRIPT_LIVE: '1',
   }, __dirname);
   const DOCS = `${G}drive.readonly ${G}spreadsheets.readonly ${G}presentations.readonly`;
   seedLink(path.join(tmp, 'mcp-agent'), tokenKey, 'erin@colgate.edu', `${CREATOR} ${DOCS}`);
@@ -818,6 +825,73 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const blockText = raw.match(/id="foundry-data-shifts-list">([\s\S]*?)<\/script>/)?.[1] || '';
       check('a "</script>" inside cell text cannot break out of the block',
         !raw.includes('</script><img') && JSON.parse(blockText).rows.some((r) => r[0].startsWith('</script><img')));
+    }
+
+    console.log('\nstudio: publish as a Google app');
+    {
+      const agentAs = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.agentMcp}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const { id } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      const t = await studioTurn('erin@colgate.edu', id, 'attach my sheet and chart it', PORTS.agentMcp);
+      check('every Studio app gets the foundry.data helper in its preview', /id="foundry-runtime"/.test(t.done?.version?.html || ''));
+
+      googleCalls.length = 0;
+      const r = await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/publish`, { method: 'POST', body: '{}' });
+      const pub = await r.json();
+      check('publishing deploys and returns the live URL', r.status === 200 && /\/exec$/.test(pub.launch_url || '') && pub.version === 2, JSON.stringify(pub));
+      const create = googleCalls.find((c) => c.method === 'POST' && c.path === '/script/projects');
+      check('with one source sheet, the project is created inside it', JSON.parse(create?.body || '{}').parentId === SHEET_ID && pub.bound_to === SHEET_ID);
+      const put = googleCalls.find((c) => c.method === 'PUT' && c.path.endsWith('/content'));
+      const files = Object.fromEntries((put ? JSON.parse(put.body).files : []).map((f) => [f.name, f.source]));
+      const manifest = JSON.parse(files.appsscript || '{}');
+      check('the manifest is colgate.edu-only, runs as the viewer, read-only Sheets',
+        manifest.webapp?.access === 'DOMAIN' && manifest.webapp.executeAs === 'USER_ACCESSING'
+        && JSON.stringify(manifest.oauthScopes) === '["https://www.googleapis.com/auth/spreadsheets.readonly"]'
+        && manifest.dependencies?.enabledAdvancedServices?.[0]?.serviceId === 'sheets', files.appsscript);
+      check('Code.gs reads each attached range live and allows the gallery to frame it',
+        /function getDataset\(name\)/.test(files.Code || '') && files.Code.includes(SHEET_ID) && files.Code.includes("'Shifts'!A:E")
+        && /ALLOWALL/.test(files.Code) && /Ask erin@colgate\.edu to share it/.test(files.Code));
+      check('the published page has the helper but no data snapshot',
+        /id="foundry-runtime"/.test(files.index || '') && !/<script type="application\/json" id="foundry-data-/.test(files.index || '<script type="application/json" id="foundry-data-'));
+      const cards = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?owner=erin@colgate.edu&runtime=apps-script`,
+        { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } })).json();
+      const card = cards.find((c) => c.id === pub.gallery_id);
+      check('the gallery card is the live app with its real scopes',
+        card?.launch_url === pub.launch_url && card.external_id === `bound_${SHEET_ID}`
+        && JSON.stringify(card.scopes) === '["https://www.googleapis.com/auth/spreadsheets.readonly"]', JSON.stringify(card));
+
+      googleCalls.length = 0;
+      const again = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/publish`, { method: 'POST', body: '{}' })).json();
+      check('publishing again updates the same project and deployment',
+        again.updated === true && again.script_id === pub.script_id && again.launch_url === pub.launch_url
+        && !googleCalls.some((c) => c.method === 'POST' && c.path === '/script/projects'), JSON.stringify(again));
+      const cards2 = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?owner=erin@colgate.edu&runtime=apps-script`,
+        { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } })).json();
+      check('and still leaves one gallery card for the build', cards2.filter((c) => c.external_id === `bound_${SHEET_ID}`).length === 1);
+      const snap = await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/save`, { method: 'POST', body: '{"confirm_data":true}' });
+      check('a live app can\'t be overwritten by a snapshot save', snap.status === 409);
+
+      const { id: dId } = await (await agentAs('dana@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      await studioTurn('dana@colgate.edu', dId, 'a page', PORTS.agentMcp);
+      const dr = await agentAs('dana@colgate.edu', `/studio/api/projects/${dId}/publish`, { method: 'POST', body: '{}' });
+      const db = await dr.json();
+      check('without publishing access, it asks for it and returns to the build',
+        dr.status === 403 && db.link_url === `/link/google?tier=creator&return=${encodeURIComponent(`/studio#${dId}`)}`, JSON.stringify(db));
+
+      process.env.TOKEN_DATA_DIR = path.join(tmp, 'unused');
+      const { publishProblems, buildAppsScript } = require('./studio.js');
+      const proj = { title: 'X', owner: 'a@colgate.edu', data: { s: { file: SHEET_ID, range: 'A:B', source: 'S', rows: [] } } };
+      check('an app that reads the snapshot directly must switch to foundry.data first',
+        publishProblems(proj, { html: "<script>JSON.parse(document.getElementById('foundry-data-s').textContent)</script>" })
+          .some((p) => /foundry\.data/.test(p)));
+      check('data attached before live publishing must be refreshed first',
+        publishProblems({ ...proj, data: { s: { range: 'A:B', rows: [] } } }, { html: '<p>x</p>' }).some((p) => /refresh the data/.test(p)));
+      const two = buildAppsScript({ ...proj, data: { a: { file: 'f1', range: 'A:B' }, b: { file: 'f2', range: 'A:B' } } }, { html: '<p>x</p>' });
+      check('data from several files makes a standalone project', two.parentId === null);
+      const none = buildAppsScript({ title: 'X', owner: 'a@colgate.edu' }, { html: '<p>x</p>' });
+      check('an app with no data asks for no Google scopes', JSON.stringify(none.scopes) === '[]'
+        && !/enabledAdvancedServices/.test(none.files['appsscript.json']));
     }
 
     console.log('\nlinking: Docs connector');

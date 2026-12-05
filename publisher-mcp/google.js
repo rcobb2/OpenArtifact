@@ -280,7 +280,7 @@ async function readSheetData(token, ref, range = '', { max = 20_000 } = {}) {
   const { values = [] } = await get(token, `${SHEETS_API}/spreadsheets/${id}/values/${encodeURIComponent(target)}`);
   const [headers = [], ...rows] = values;
   return {
-    name: meta.properties.title, link: meta.spreadsheetUrl, range: target,
+    id, name: meta.properties.title, link: meta.spreadsheetUrl, range: target,
     headers, rows: rows.slice(0, max), total_rows: rows.length,
   };
 }
