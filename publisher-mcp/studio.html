@@ -289,6 +289,7 @@ async function openProject(id) {
   try { p = await api('/studio/api/projects/' + id); }
   catch { location.hash = ''; return; }
   S.project = p;
+  S.project.datasets = p.datasets || [];
   renderConnectors(p.connectors);
   $('#home').hidden = true;
   $('#work').classList.add('on');
@@ -359,11 +360,18 @@ function selectVersion(v) {
   $('#checkbar').classList.toggle('on', Boolean(bad));
   $('#checkList').innerHTML = bad ? v.check.errors.map((e) => `<li>${esc(e)}</li>`).join('') : '';
   const src = v?.sources || [];
-  $('#databar').classList.toggle('on', src.length > 0);
-  $('#databar').innerHTML = src.length
-    ? 'Built with data from ' + src.map((x) => x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name)).join(', ')
-      + '. Saving to the gallery puts a copy of that data there.'
-    : '';
+  const sets = S.project.datasets || [];
+  const link = (x, label) => x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(label)}</a>` : esc(label);
+  const parts = [];
+  if (sets.length) {
+    parts.push('Data in this app: ' + sets.map((d) =>
+      `${link(d, d.source)} (${d.rows.toLocaleString()} row${d.rows === 1 ? '' : 's'}${d.total_rows > d.rows ? ` of ${d.total_rows.toLocaleString()}` : ''}, as of ${new Date(d.fetched_at).toLocaleString()})`).join(', ') + '.');
+  } else if (src.length) {
+    parts.push('Built with data from ' + src.map((x) => link(x, x.name)).join(', ') + '.');
+  }
+  if (parts.length) parts.push('Saving to the gallery puts a copy of that data there.');
+  $('#databar').classList.toggle('on', parts.length > 0);
+  $('#databar').innerHTML = parts.join(' ');
   renderCanvas();
 }
 
@@ -482,6 +490,7 @@ async function runTurn(prompt) {
         if (event === 'delta') { text += data.text; show(); }
         else if (event === 'tool') { showTool(activity, acts, data); status.lastChild.textContent = 'Working\u2026'; }
         else if (event === 'version') { addVersion(bubble, data); status.lastChild.textContent = 'Checking\u2026'; }
+        else if (event === 'datasets') { S.project.datasets = data; if (S.version) selectVersion(S.version); }
         else if (event === 'connect' && !bubble.querySelector('.connect')) {
           const a = document.createElement('a');
           a.className = 'btn primary connect'; a.href = data.url;
@@ -510,6 +519,7 @@ const TOOL_LABEL = {
   read_sheet: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a sheet${i?.range ? ` (${i.range})` : ''}`,
   read_doc: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a document`,
   read_slides: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a slide deck`,
+  attach_sheet_data: (i, s) => `${s === 'running' ? 'Attaching' : 'Attached'} sheet data${i?.name ? ` as \u201c${i.name}\u201d` : ''}`,
 };
 function showTool(activity, acts, t) {
   let line = acts.get(t.id);
@@ -550,6 +560,7 @@ function finishTurn(bubble, status, data) {
     $('#title').textContent = data.title;
     $('#crumb').textContent = '/ ' + data.title;
   }
+  if (data.datasets) S.project.datasets = data.datasets;
   if (data.version) {
     const known = S.project.versions.find((x) => x.n === data.version.n);
     if (known) { Object.assign(known, data.version); selectVersion(known); }

@@ -269,6 +269,22 @@ async function readSheet(token, ref, range = '') {
   };
 }
 
+/**
+ * A whole range of a sheet, for embedding in an app rather than showing the
+ * model: headers plus every row, up to `max`. No range means the first tab.
+ */
+async function readSheetData(token, ref, range = '', { max = 20_000 } = {}) {
+  const id = fileId(ref);
+  const meta = await get(token, `${SHEETS_API}/spreadsheets/${id}?fields=properties.title,spreadsheetUrl,sheets.properties(title)`);
+  const target = range || quoteTab(meta.sheets?.[0]?.properties?.title || 'Sheet1');
+  const { values = [] } = await get(token, `${SHEETS_API}/spreadsheets/${id}/values/${encodeURIComponent(target)}`);
+  const [headers = [], ...rows] = values;
+  return {
+    name: meta.properties.title, link: meta.spreadsheetUrl, range: target,
+    headers, rows: rows.slice(0, max), total_rows: rows.length,
+  };
+}
+
 const runs = (shape) => (shape?.text?.textElements || []).map((e) => e.textRun?.content || '').join('').trim();
 
 /** A Google Slides deck: per slide, its text and speaker notes. */
@@ -293,6 +309,6 @@ async function readSlides(token, ref) {
 }
 
 module.exports = {
-  discoverProjects, searchDrive, readDoc, readSheet, readSlides, fileId,
+  discoverProjects, searchDrive, readDoc, readSheet, readSheetData, readSlides, fileId,
   classify, pickWebApp, GoogleError, SCRIPT_API,
 };

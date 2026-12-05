@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject, enableEmbedding, buildPowerAppsBundle } = require('./deploy.js');
-const { discoverProjects, searchDrive, readDoc, readSheet, readSlides, GoogleError } = require('./google.js');
+const { discoverProjects, searchDrive, readDoc, readSheet, readSheetData, readSlides, GoogleError } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -563,6 +563,7 @@ function studioGoogle() {
     async readDoc(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readDoc(t, ref) : null; },
     async readSheet(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheet(t, ref, range) : null; },
     async readSlides(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readSlides(t, ref) : null; },
+    async readSheetData(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheetData(t, ref, range) : null; },
   };
 }
 

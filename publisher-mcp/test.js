@@ -162,6 +162,7 @@ function startFakeGoogle() {
       }
       if (url.pathname.startsWith(`/sheets/spreadsheets/${SHEET_ID}/values/`)) {
         const many = Array.from({ length: 600 }, (_, i) => [`r${i}`]);
+        many[3] = ['</script><img src=x onerror=alert(1)>']; // cell text that must stay inert
         return send(200, { values: many });
       }
       if (url.pathname === `/slides/presentations/${SLIDES_ID}`) {
@@ -250,6 +251,11 @@ function startFakeHarness() {
       turn.tools = (list.result?.tools || []).map((t) => t.name);
       turn.serverName = init.result?.serverInfo?.name;
       sse('text', { delta: 'Working on it. ' });
+      if (/attach/.test(turn.prompt)) {
+        sse('tool_start', { id: 'ta', name: 'foundry_attach_sheet_data' });
+        turn.attach = (await rpc(turn.mcp_url, 'tools/call', { name: 'attach_sheet_data', arguments: { file: SHEET_ID, name: 'Shifts List', range: "'Shifts'!A:E" } }, 8)).result;
+        sse('tool_end', { id: 'ta', ok: !turn.attach?.isError });
+      }
       if (/with data/.test(turn.prompt)) {
         sse('tool_start', { id: 't0', name: 'foundry_read_sheet' });
         turn.sheet = (await rpc(turn.mcp_url, 'tools/call', { name: 'read_sheet', arguments: { file: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit` } }, 9)).result;
@@ -732,7 +738,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         turn.build_id === id && /write_artifact/.test(turn.system)
         && new RegExp(`^http://localhost:${PORTS.agentMcp}/studio-mcp/[A-Za-z0-9_-]{32}\\?tools=[a-f0-9]{10}$`).test(turn.mcp_url), JSON.stringify({ ...turn, system: '…' }));
       check('the tool server offers exactly the Studio tools',
-        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive","read_sheet","read_doc","read_slides"]', JSON.stringify(turn.tools));
+        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive","read_sheet","attach_sheet_data","read_doc","read_slides"]', JSON.stringify(turn.tools));
       check('search_drive returns the owner\'s Drive files', /Ready app|Draft/.test(turn.search?.content?.[0]?.text || ''), JSON.stringify(turn.search));
       check('a write that breaks a rule tells the agent what to fix',
         /cannot be published/.test(turn.bad?.content?.[0]?.text || '') && /evil\.example/.test(turn.bad.content[0].text));
@@ -796,6 +802,35 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('saving it asks for confirmation first', s1.status === 409 && (await s1.json()).needs_confirm === true);
       const s2 = await agentAs('erin@colgate.edu', `/studio/api/projects/${dataId}/save`, { method: 'POST', body: '{"version":2,"confirm_data":true}' });
       check('and saves once confirmed', s2.status === 200);
+    }
+
+    console.log('\nstudio: attaching sheet data');
+    {
+      const agentAs = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.agentMcp}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const { id } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      const t = await studioTurn('erin@colgate.edu', id, 'attach my sheet and chart it', PORTS.agentMcp);
+      const turn = harnessTurns.at(-1);
+      const a = JSON.parse(turn.attach?.content?.[0]?.text || '{}');
+      check('attach_sheet_data reads the whole range, not just a preview', a.rows_attached === 599 && a.total_rows === 599, JSON.stringify(a).slice(0, 200));
+      check('the model gets headers, a count and 5 sample rows, not the data',
+        a.element_id === 'foundry-data-shifts-list' && a.sample_rows.length === 5 && !('rows' in a) && JSON.stringify(a).length < 2000);
+      check('the browser is told which datasets the build carries',
+        t.events.some((e) => e.event === 'datasets' && e.data[0]?.rows === 599));
+      const v = t.done?.version;
+      const block = (v?.html || '').match(/<script type="application\/json" id="foundry-data-shifts-list">([\s\S]*?)<\/script>/);
+      const ds = block && JSON.parse(block[1]);
+      check('the preview HTML carries every row in a JSON block', ds?.rows.length === 599 && ds.headers[0] === 'r0', block ? 'ok' : (v?.html || '').slice(0, 200));
+      check('read_artifact gives the model the app without the data', !/foundry-data-/.test(turn.read?.content?.[0]?.text || 'x'));
+      const stored = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}`)).json();
+      check('a reopened build still shows the data', /foundry-data-shifts-list/.test(stored.versions.at(-1).html) && stored.datasets[0].rows === 599);
+      const saved = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/save`, { method: 'POST', body: '{"confirm_data":true}' })).json();
+      const raw = await (await fetch(`http://localhost:${PORTS.gallery}/raw/${saved.gallery_id}`, { headers: { 'X-Forwarded-Email': 'erin@colgate.edu' } })).text();
+      check('the saved gallery copy includes the data', /foundry-data-shifts-list/.test(raw) && raw.includes('"r598"'));
+      const blockText = raw.match(/id="foundry-data-shifts-list">([\s\S]*?)<\/script>/)?.[1] || '';
+      check('a "</script>" inside cell text cannot break out of the block',
+        !raw.includes('</script><img') && JSON.parse(blockText).rows.some((r) => r[0].startsWith('</script><img')));
     }
 
     console.log('\nlinking: Docs connector');
