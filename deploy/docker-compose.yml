@@ -145,6 +145,10 @@ services:
       STUDIO_MODEL: "${STUDIO_MODEL:-}"
       STUDIO_MODEL_KEY: "${STUDIO_MODEL_KEY:-}"
       STUDIO_DAILY_LIMIT: "${STUDIO_DAILY_LIMIT:-200}"
+      # Agent mode (optional): an agent harness that runs each turn and calls
+      # the Studio tools at STUDIO_MCP_BASE/<ticket>.
+      STUDIO_AGENT_URL: "${STUDIO_AGENT_URL:-}"
+      STUDIO_MCP_BASE: "${STUDIO_MCP_BASE:-}"
     volumes:
       - publisher_data:/data
     depends_on:

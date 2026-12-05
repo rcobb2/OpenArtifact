@@ -18,7 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const PORTS = { dex: 4911, gallery: 4912, mcp: 4913, google: 4914, model: 4915 };
+const PORTS = { dex: 4911, gallery: 4912, mcp: 4913, google: 4914, model: 4915, agentMcp: 4916, harness: 4917 };
 const GALLERY_TOKEN = 'internal-test-token';
 const AUDIENCE = 'claude-foundry';
 const ISSUER = `http://localhost:${PORTS.dex}/dex`;
@@ -194,10 +194,56 @@ function startFakeModel() {
   });
 }
 
+// ------------------------------------------------------ fake agent harness
+// Plays OpenCode's part in agent mode: on each turn it calls the build's
+// Studio MCP tools at mcp_url, as OpenCode would, and streams events back.
+const harnessTurns = [];
+function startFakeHarness() {
+  return new Promise((resolve) => {
+    const rpc = async (url, method, params, id = 1) => (await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    })).json();
+    const s = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const turn = JSON.parse(Buffer.concat(chunks).toString());
+      harnessTurns.push(turn);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const sse = (e, d) => res.write(`event: ${e}\ndata: ${JSON.stringify(d)}\n\n`);
+      const init = await rpc(turn.mcp_url, 'initialize', { protocolVersion: '2025-06-18' });
+      const list = await rpc(turn.mcp_url, 'tools/list', {}, 2);
+      turn.tools = (list.result?.tools || []).map((t) => t.name);
+      turn.serverName = init.result?.serverInfo?.name;
+      sse('text', { delta: 'Working on it. ' });
+      sse('tool_start', { id: 't1', name: 'foundry_search_drive' });
+      sse('tool_input', { id: 't1', input: { query: 'Budget' } });
+      turn.search = (await rpc(turn.mcp_url, 'tools/call', { name: 'search_drive', arguments: { query: 'Budget' } }, 3)).result;
+      sse('tool_end', { id: 't1', ok: true });
+      // First attempt breaks a rule, as a real model sometimes does; the tool
+      // result tells it so, and it fixes the file.
+      sse('tool_start', { id: 't2', name: 'foundry_write_artifact' });
+      turn.bad = (await rpc(turn.mcp_url, 'tools/call', { name: 'write_artifact', arguments: {
+        html: '<!doctype html><title>Budget</title><script src="https://evil.example/x.js"></script>' } }, 4)).result;
+      sse('tool_end', { id: 't2', ok: true });
+      sse('tool_start', { id: 't3', name: 'foundry_write_artifact' });
+      turn.good = (await rpc(turn.mcp_url, 'tools/call', { name: 'write_artifact', arguments: {
+        html: '<!doctype html><title>Budget</title><h1>Budget</h1>', summary: 'Removed the outside script.' } }, 5)).result;
+      sse('tool_end', { id: 't3', ok: true });
+      turn.read = (await rpc(turn.mcp_url, 'tools/call', { name: 'read_artifact', arguments: {} }, 6)).result;
+      sse('text', { delta: 'Built a budget page.' });
+      sse('done', {});
+      res.end();
+    });
+    s.listen(PORTS.harness, () => resolve(s));
+  });
+}
+
 /** POST to a Studio turn and collect the SSE events. */
-async function studioTurn(email, id, prompt) {
-  const r = await asBrowser(email, `/studio/api/projects/${id}/turns`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt }),
+async function studioTurn(email, id, prompt, port = PORTS.mcp) {
+  const r = await fetch(`http://localhost:${port}/studio/api/projects/${id}/turns`, {
+    headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json' },
+    method: 'POST', body: JSON.stringify({ prompt }),
   });
   const text = await r.text();
   const events = [...text.matchAll(/event: (\w+)\ndata: (.*)\n/g)].map(([, e, d]) => ({ event: e, data: JSON.parse(d) }));
@@ -242,6 +288,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
   const dex = await startFakeDex();
   const google = await startFakeGoogle();
   const model = await startFakeModel();
+  const harness = await startFakeHarness();
   const tokenKey = crypto.randomBytes(32).toString('hex');
   const G = 'https://www.googleapis.com/auth/';
   const VIEWER = `openid email ${G}drive.metadata.readonly ${G}script.projects.readonly ${G}script.deployments.readonly`;
@@ -277,7 +324,24 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     STUDIO_DAILY_LIMIT: '5',
   }, __dirname);
 
+  // A second publisher in Studio agent mode, sharing the gallery and Google.
+  const agentProc = startProc('mcp-agent', path.join(__dirname, 'server.js'), {
+    PORT: String(PORTS.agentMcp),
+    FOUNDRY_HOST: `localhost:${PORTS.agentMcp}`, PUBLIC_SCHEME: 'http',
+    GALLERY_INTERNAL_URL: `http://localhost:${PORTS.gallery}`,
+    INTERNAL_API_TOKEN: GALLERY_TOKEN, DEX_ISSUER: ISSUER, MCP_CLIENT_ID: AUDIENCE,
+    ALLOWED_EMAIL_DOMAIN: 'colgate.edu',
+    TOKEN_ENCRYPTION_KEY: tokenKey, TOKEN_DATA_DIR: path.join(tmp, 'mcp-agent'),
+    GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
+    GOOGLE_TOKEN_URL: `http://localhost:${PORTS.google}/token`,
+    GOOGLE_DRIVE_API: `http://localhost:${PORTS.google}/drive`,
+    GOOGLE_SCRIPT_API: `http://localhost:${PORTS.google}/script`,
+    STUDIO_MODEL: 'openai/fake', STUDIO_AGENT_URL: `http://localhost:${PORTS.harness}/v1/agent`,
+  }, __dirname);
+  seedLink(path.join(tmp, 'mcp-agent'), tokenKey, 'erin@colgate.edu', CREATOR);
+
   const cleanup = () => {
+    agentProc.kill(); harness.close();
     gallery.kill(); mcpProc.kill(); dex.close(); google.close(); model.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   };
@@ -285,6 +349,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
   try {
     if (!await waitFor(`http://localhost:${PORTS.gallery}/api/me`)) throw new Error('gallery did not start\n' + gallery._log.join(''));
     if (!await waitFor(`http://localhost:${PORTS.mcp}/healthz`)) throw new Error('mcp did not start\n' + mcpProc._log.join(''));
+    if (!await waitFor(`http://localhost:${PORTS.agentMcp}/healthz`)) throw new Error('agent mcp did not start\n' + agentProc._log.join(''));
 
     const good = mintToken({ email: 'alice@colgate.edu', name: 'Alice', sub: 'u1' });
 
@@ -608,6 +673,43 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     {
       const t = await studioTurn('gina@colgate.edu', studioId, 'one more');
       check('the daily limit stops further turns', t.status === 429);
+    }
+
+    console.log('\nstudio: agent mode');
+    {
+      const agentAs = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.agentMcp}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const list = await (await agentAs('erin@colgate.edu', '/studio/api/projects')).json();
+      check('agent mode is reported', list.configured === true && list.agent === true);
+      const { id } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"budget"}' })).json();
+      const t = await studioTurn('erin@colgate.edu', id, 'A budget page', PORTS.agentMcp);
+      const turn = harnessTurns.at(-1);
+      check('the harness gets the build, the agent prompt and a ticketed tool URL',
+        turn.build_id === id && /write_artifact/.test(turn.system)
+        && new RegExp(`^http://localhost:${PORTS.agentMcp}/studio-mcp/[A-Za-z0-9_-]{32}$`).test(turn.mcp_url), JSON.stringify({ ...turn, system: '…' }));
+      check('the tool server offers exactly the Studio tools',
+        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive"]');
+      check('search_drive returns the owner\'s Drive files', /Ready app|Draft/.test(turn.search?.content?.[0]?.text || ''), JSON.stringify(turn.search));
+      check('a write that breaks a rule tells the agent what to fix',
+        /cannot be published/.test(turn.bad?.content?.[0]?.text || '') && /evil\.example/.test(turn.bad.content[0].text));
+      check('the fixed write passes', /passes the Foundry checks/.test(turn.good?.content?.[0]?.text || ''));
+      check('read_artifact returns the latest version', /<h1>Budget<\/h1>/.test(turn.read?.content?.[0]?.text || ''));
+      const versions = t.events.filter((e) => e.event === 'version').map((e) => e.data);
+      check('each saved version is pushed to the browser as it happens',
+        versions.length === 2 && versions[0].check.ok === false && versions[1].check.ok === true);
+      const tools = t.events.filter((e) => e.event === 'tool').map((e) => `${e.data.name}:${e.data.status}`);
+      check('tool activity streams with friendly names, prefix removed',
+        tools.includes('search_drive:running') && tools.includes('search_drive:done') && tools.includes('write_artifact:done'), tools.join(' '));
+      check('the reply text streams and lands in done',
+        t.done?.message === 'Working on it. Built a budget page.' && t.done.version?.n === 2, JSON.stringify(t.done));
+      const proj = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}`)).json();
+      check('the conversation and both versions are stored',
+        proj.messages.length === 2 && proj.versions.length === 2 && proj.versions[1].prompt === 'A budget page');
+      const bad = await fetch(turn.mcp_url.replace(/[^/]+$/, 'x'.repeat(32)), { method: 'POST', body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' });
+      check('a wrong ticket is refused', bad.status === 401);
+      const r2 = await agentAs('hank@colgate.edu', `/studio/api/projects/${id}`);
+      check('the build is still private to its owner', r2.status === 404);
     }
 
     console.log('\nvalidation');

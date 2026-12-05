@@ -160,4 +160,24 @@ async function discoverProjects(token) {
   return (await mapLimit(files, CONCURRENCY, (f) => inspect(token, f))).filter(Boolean);
 }
 
-module.exports = { discoverProjects, classify, pickWebApp, GoogleError, SCRIPT_API };
+/**
+ * Files the user can open whose name contains `query`, newest first. Drive
+ * metadata only (drive.metadata.readonly): names, types, owners, links.
+ */
+async function searchDrive(token, query, { limit = 15 } = {}) {
+  const q = new URL(`${DRIVE_API}/files`);
+  const term = String(query).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  q.searchParams.set('q', `name contains '${term}' and trashed=false`);
+  q.searchParams.set('fields', 'files(id,name,mimeType,modifiedTime,webViewLink,owners(emailAddress,displayName))');
+  q.searchParams.set('orderBy', 'modifiedTime desc');
+  q.searchParams.set('pageSize', String(limit));
+  q.searchParams.set('includeItemsFromAllDrives', 'true');
+  q.searchParams.set('supportsAllDrives', 'true');
+  const { files = [] } = await get(token, q.toString());
+  return files.map((f) => ({
+    id: f.id, name: f.name, type: String(f.mimeType || '').replace('application/vnd.google-apps.', ''),
+    modified: f.modifiedTime, owner: f.owners?.[0]?.emailAddress || '', link: f.webViewLink,
+  }));
+}
+
+module.exports = { discoverProjects, searchDrive, classify, pickWebApp, GoogleError, SCRIPT_API };

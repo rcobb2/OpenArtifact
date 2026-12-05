@@ -73,6 +73,14 @@
   .msg.assistant { align-self: flex-start; background: var(--soft); border-bottom-left-radius: 4px; }
   .msg .ver { display: inline-block; margin-top: 6px; font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; cursor: pointer; }
   .msg.assistant.err { background: #fde8e8; color: var(--bad); }
+  .activity { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; white-space: normal; }
+  .activity:empty { display: none; }
+  .act { font-size: 12.5px; color: var(--muted); display: flex; gap: 7px; align-items: baseline; }
+  .act .i { width: 14px; flex: none; text-align: center; }
+  .act.running .i { color: var(--maroon); animation: pulse 1s infinite ease-in-out; }
+  .act.done .i { color: var(--ok); }
+  .act.failed { color: var(--bad); }
+  .data-note { font-size: 12px; color: #8a5a00; background: #fff6e5; border: 1px solid #f1d9a6; border-radius: 6px; padding: 3px 8px; margin-top: 6px; display: inline-block; }
   .writing { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--maroon); animation: pulse 1s infinite ease-in-out; }
   @keyframes pulse { 50% { opacity: .25; } }
@@ -259,8 +267,10 @@ async function openProject(id) {
     let v = null;
     if (m.role === 'assistant') {
       const prompt = p.messages[i - 1]?.content;
-      const cand = p.versions[vi];
-      if (cand && cand.prompt === prompt) { v = cand; vi++; }
+      const el = addMsg(m.role, m.content);
+      // An agent turn can save several versions (e.g. a fix after a failed check).
+      while (p.versions[vi] && p.versions[vi].prompt === prompt) attachVersion(el, p.versions[vi++]);
+      continue;
     }
     addMsg(m.role, m.content, v);
   }
@@ -369,6 +379,11 @@ function setBusy(on) {
 async function runTurn(prompt) {
   addMsg('user', prompt);
   const bubble = addMsg('assistant', '');
+  bubble.appendChild(document.createTextNode(''));
+  const activity = document.createElement('div');
+  activity.className = 'activity';
+  bubble.appendChild(activity);
+  const acts = new Map();
   const status = document.createElement('div');
   status.className = 'writing';
   status.innerHTML = '<span class="dot"></span><span>Thinking…</span>';
@@ -380,7 +395,7 @@ async function runTurn(prompt) {
   const show = () => {
     const at = text.search(/```html/i);
     const prose = (at >= 0 ? text.slice(0, at) : text).trim();
-    bubble.firstChild?.nodeType === 3 ? (bubble.firstChild.nodeValue = prose) : bubble.prepend(document.createTextNode(prose));
+    bubble.firstChild.nodeValue = prose;
     if (at >= 0) {
       const lines = text.slice(at).split('\n').length - 1;
       status.lastChild.textContent = `Writing the app… ${lines} lines`;
@@ -409,6 +424,8 @@ async function runTurn(prompt) {
         const event = (block.match(/^event: (.*)$/m) || [])[1];
         const data = JSON.parse((block.match(/^data: (.*)$/m) || [])[1] || '{}');
         if (event === 'delta') { text += data.text; show(); }
+        else if (event === 'tool') { showTool(activity, acts, data); status.lastChild.textContent = 'Working\u2026'; }
+        else if (event === 'version') { addVersion(bubble, data); status.lastChild.textContent = 'Checking\u2026'; }
         else if (event === 'error') throw new Error(data.error);
         else if (event === 'done') finishTurn(bubble, status, data);
       }
@@ -423,11 +440,45 @@ async function runTurn(prompt) {
   }
 }
 
+/** One line per tool call, updated in place as it runs. */
+const TOOL_LABEL = {
+  search_drive: (i, s) => `${s === 'running' ? 'Searching' : 'Searched'} your Drive${i?.query ? ` for \u201c${i.query}\u201d` : ''}`,
+  read_artifact: (i, s) => s === 'running' ? 'Reading the current version' : 'Read the current version',
+  write_artifact: (i, s) => s === 'running' ? 'Writing the app' : s === 'failed' ? 'Could not save the app' : 'Saved a version',
+};
+function showTool(activity, acts, t) {
+  let line = acts.get(t.id);
+  if (!line) {
+    line = document.createElement('div');
+    line.innerHTML = '<span class="i"></span><span class="l"></span>';
+    activity.appendChild(line);
+    acts.set(t.id, line);
+  }
+  if (t.input) line.dataset.input = JSON.stringify(t.input);
+  const input = line.dataset.input ? JSON.parse(line.dataset.input) : null;
+  const label = (TOOL_LABEL[t.name] || ((i, s) => (t.name || 'tool').replace(/_/g, ' ')))(input, t.status);
+  line.className = 'act ' + t.status;
+  line.querySelector('.i').textContent = t.status === 'done' ? '\u2713' : t.status === 'failed' ? '\u2715' : '\u25cc';
+  line.querySelector('.l').textContent = label + (t.status === 'running' ? '\u2026' : '') + (t.error ? ` (${t.error})` : '');
+  $('#msgs').scrollTop = $('#msgs').scrollHeight;
+}
+
+/** A version saved mid-turn (agent mode): show it immediately. */
+function addVersion(bubble, v) {
+  if (S.project.versions.some((x) => x.n === v.n)) return;
+  S.project.versions.push(v);
+  if (v.title) { S.project.title = v.title; $('#title').textContent = v.title; $('#crumb').textContent = '/ ' + v.title; }
+  attachVersion(bubble, v);
+  renderVersions();
+  selectVersion(v);
+  $('#work').classList.add('show-stage');
+}
+
 function finishTurn(bubble, status, data) {
   status.remove();
-  bubble.textContent = data.message || (data.version ? 'Here you go.' : '');
+  bubble.firstChild.nodeValue = data.message || (data.version ? 'Here you go.' : '');
   if (data.truncated) {
-    bubble.textContent += '\n\n(The reply was cut off before the app was finished. Try asking again, or ask for a smaller change.)';
+    bubble.firstChild.nodeValue += '\n\n(The reply was cut off before the app was finished. Try asking again, or ask for a smaller change.)';
   }
   if (data.title) {
     S.project.title = data.title;
@@ -435,11 +486,9 @@ function finishTurn(bubble, status, data) {
     $('#crumb').textContent = '/ ' + data.title;
   }
   if (data.version) {
-    S.project.versions.push(data.version);
-    attachVersion(bubble, data.version);
-    renderVersions();
-    selectVersion(data.version);
-    $('#work').classList.add('show-stage');
+    const known = S.project.versions.find((x) => x.n === data.version.n);
+    if (known) { Object.assign(known, data.version); selectVersion(known); }
+    else addVersion(bubble, data.version);
   }
 }
 

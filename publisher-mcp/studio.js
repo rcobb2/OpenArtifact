@@ -23,22 +23,41 @@ const MODEL_KEY = process.env.STUDIO_MODEL_KEY || '';
 const DAILY_LIMIT = parseInt(process.env.STUDIO_DAILY_LIMIT || '200', 10);
 const DATA_DIR = path.join(process.env.TOKEN_DATA_DIR || '/data', 'studio');
 const MAX_TOKENS = parseInt(process.env.STUDIO_MAX_TOKENS || '16000', 10);
+/**
+ * Agent mode: when set, each turn runs on an agent harness (today the dev
+ * opencode-bridge's /v1/agent) that calls this server's Studio MCP tools,
+ * instead of a single chat completion. STUDIO_MCP_BASE is where the harness
+ * reaches those tools.
+ */
+const AGENT_URL = (process.env.STUDIO_AGENT_URL || '').replace(/\/$/, '');
+const TICKET_TTL_MS = 12 * 60 * 60_000;
 
 /** External scripts and styles may come only from these, pinned to a version. */
 const ALLOWED_CDN = [/^https:\/\/cdnjs\.cloudflare\.com\//, /^https:\/\/cdn\.jsdelivr\.net\/npm\//, /^https:\/\/unpkg\.com\//];
 
-const SYSTEM_PROMPT = `You are Foundry Studio, Colgate University's app builder. Staff describe something
+const INTRO = `You are Foundry Studio, Colgate University's app builder. Staff describe something
 they want, often a nicer way to see or work with information, and you build it as ONE
-self-contained HTML file that runs in a sandboxed frame.
+self-contained HTML file that runs in a sandboxed frame.`;
 
-How to reply:
+const CHAT_FORMAT = `How to reply:
 - First, one or two plain sentences saying what you built or changed. No headings, no lists
   of features, no talk about code.
 - Then the COMPLETE file, every time, in a single block that starts with \`\`\`html and ends
   with \`\`\`. Never send a partial file or a diff. Only one code block per reply.
-- If the request is unclear, ask one short question instead, with no code block.
+- If the request is unclear, ask one short question instead, with no code block.`;
 
-Design (Colgate):
+const AGENT_FORMAT = `How to work:
+- Deliver the app by calling the write_artifact tool with the COMPLETE file every time. Never
+  paste code into the chat. Call read_artifact first when you are changing an existing app.
+- write_artifact reports any Foundry rule the file breaks. If it does, fix the file and call
+  write_artifact again before you finish.
+- When the person mentions one of their documents, use search_drive to find it and mention
+  which file you mean. You can see names and owners, not contents.
+- Finish with one or two plain sentences saying what you built or changed. No headings, no
+  lists of features, no talk about code.
+- If the request is unclear, ask one short question instead of building.`;
+
+const RULES = `Design (Colgate):
 - Clean, friendly, generous spacing. System font stack:
   system-ui, -apple-system, "Segoe UI", Roboto, sans-serif.
 - Colors: Colgate maroon #821019 for primary actions and accents, #1d1d1b text, #6b6b66
@@ -55,6 +74,9 @@ Rules (these are checked; a file that breaks one cannot be saved):
 - The frame has no access to the network's logins, cookies or storage. If the app needs data,
   embed sample data in the file and say so. Downloads (Blob URLs with <a download>), forms,
   alerts and opening new tabs all work.`;
+
+const SYSTEM_PROMPT = [INTRO, CHAT_FORMAT, RULES].join('\n\n');
+const AGENT_PROMPT = [INTRO, AGENT_FORMAT, RULES].join('\n\n');
 
 // ------------------------------------------------------------------ storage
 const safeId = (id) => /^[a-f0-9]{16}$/.test(id);
@@ -86,6 +108,38 @@ const summary = (p) => ({
   id: p.id, title: p.title, updated_at: p.updated_at, versions: p.versions.length,
   gallery_id: p.gallery_id || null,
 });
+
+// ------------------------------------------------------------------ tickets
+/**
+ * A build's ticket authorizes the agent harness to call this build's Studio
+ * tools, as its owner, and nothing else. It lives in the MCP URL, so the
+ * harness never holds the person's session or Google token.
+ */
+function ensureTicket(project) {
+  if (!project.ticket || project.ticket.expires < Date.now() + 60 * 60_000) {
+    project.ticket = { value: crypto.randomBytes(24).toString('base64url'), expires: Date.now() + TICKET_TTL_MS };
+    save(project);
+  }
+  return project.ticket.value;
+}
+
+function projectForTicket(ticket) {
+  if (!/^[A-Za-z0-9_-]{32}$/.test(ticket)) return null;
+  let names = [];
+  try { names = fs.readdirSync(DATA_DIR).filter((n) => /^[a-f0-9]{16}\.json$/.test(n)); } catch { return null; }
+  for (const n of names) {
+    const p = load(n.slice(0, 16));
+    const v = p?.ticket?.value;
+    if (v && p.ticket.expires > Date.now() && v.length === ticket.length
+      && crypto.timingSafeEqual(Buffer.from(v), Buffer.from(ticket))) {
+      return p;
+    }
+  }
+  return null;
+}
+
+/** In-flight agent turns, so a tool call can update the browser at once. */
+const liveTurns = new Map(); // project id -> (event, data) => void
 
 // --------------------------------------------------------------- daily cap
 const usage = new Map(); // `${email}|${yyyy-mm-dd}` -> count
@@ -198,6 +252,134 @@ async function streamModel(messages, onDelta, signal) {
   return text;
 }
 
+// ------------------------------------------------------------- Studio tools
+/**
+ * What the agent can do, exposed over MCP at /studio-mcp/<ticket>. Read-only
+ * apart from writing the build's own artifact. The harness is configured to
+ * deny every other tool, so this list is the agent's whole reach.
+ */
+const STUDIO_TOOLS = [
+  {
+    name: 'write_artifact',
+    description: 'Save the COMPLETE single-file HTML app as the next version and show it in the preview. '
+      + 'Returns any Foundry rule the file breaks; if so, fix the file and call this again.',
+    inputSchema: {
+      type: 'object', required: ['html'],
+      properties: {
+        html: { type: 'string', description: 'The whole HTML document, from <!doctype html> to </html>.' },
+        summary: { type: 'string', description: 'One sentence on what changed.' },
+      },
+    },
+  },
+  {
+    name: 'read_artifact',
+    description: 'Read the current version of the app, to change it.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'search_drive',
+    description: "Find files in the person's Google Drive by name. Returns names, types, owners and links, "
+      + 'not contents.',
+    inputSchema: {
+      type: 'object', required: ['query'],
+      properties: { query: { type: 'string', description: 'Words in the file name.' } },
+    },
+  },
+];
+
+/** Run one Studio tool for a build. Returns MCP tool-result content. */
+async function runTool(project, name, args, { googleSearch }) {
+  const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
+  if (name === 'write_artifact') {
+    const html = String(args?.html || '').trim();
+    if (!/<html|<!doctype/i.test(html)) return text('That is not an HTML document. Send the whole file.', true);
+    const version = {
+      n: project.versions.length + 1, html, prompt: project.pendingPrompt || '',
+      summary: String(args?.summary || ''), created_at: new Date().toISOString(),
+    };
+    project.versions.push(version);
+    if (project.versions.length === 1) project.title = titleFrom(html, project.title);
+    project.updated_at = version.created_at;
+    save(project);
+    const check = checkArtifact(html);
+    liveTurns.get(project.id)?.('version', { ...version, check, title: project.title });
+    return text(check.ok
+      ? `Saved as version ${version.n}. It passes the Foundry checks and is showing in the preview.`
+      : `Saved as version ${version.n}, but it cannot be published until these are fixed:\n- ${check.errors.join('\n- ')}\n`
+        + 'Fix them and call write_artifact again.');
+  }
+  if (name === 'read_artifact') {
+    const v = project.versions.at(-1);
+    return text(v ? v.html : 'There is no version yet. Build the first one with write_artifact.');
+  }
+  if (name === 'search_drive') {
+    const query = String(args?.query || '').trim();
+    if (!query) return text('Give a few words from the file name.', true);
+    try {
+      const files = await googleSearch(project.owner, query);
+      if (files === null) return text('The person has not connected Google to the Foundry, so Drive is unavailable.', true);
+      liveTurns.get(project.id)?.('data', { source: 'drive-metadata' });
+      return text(files.length ? JSON.stringify(files, null, 2) : `No files named like "${query}".`);
+    } catch (e) {
+      return text(`Drive search failed: ${e.message}`, true);
+    }
+  }
+  return text(`Unknown tool ${name}`, true);
+}
+
+/** Minimal MCP (Streamable HTTP, JSON responses) for the agent harness. */
+async function handleMcp(req, res, ticket, { json, readBody, googleSearch }) {
+  const project = projectForTicket(ticket);
+  if (!project) return json(res, 401, { error: 'Unknown or expired ticket' });
+  if (req.method === 'GET') { res.writeHead(405, { Allow: 'POST' }); return res.end(); }
+  if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
+  let msg;
+  try { msg = JSON.parse((await readBody(req, 8 * 1024 * 1024)).toString('utf8')); }
+  catch { return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
+
+  const one = async (m) => {
+    const reply = (result) => ({ jsonrpc: '2.0', id: m.id, result });
+    if (m.id === undefined || m.id === null) return null; // notification
+    if (m.method === 'initialize') {
+      return reply({
+        protocolVersion: m.params?.protocolVersion || '2025-06-18',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'foundry-studio', version: '1.0.0' },
+      });
+    }
+    if (m.method === 'ping') return reply({});
+    if (m.method === 'tools/list') return reply({ tools: STUDIO_TOOLS });
+    if (m.method === 'tools/call') {
+      const fresh = load(project.id) || project; // pick up versions written earlier this turn
+      return reply(await runTool(fresh, m.params?.name, m.params?.arguments || {}, { googleSearch }));
+    }
+    return { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `Method not found: ${m.method}` } };
+  };
+
+  if (Array.isArray(msg)) {
+    const out = (await Promise.all(msg.map(one))).filter(Boolean);
+    return out.length ? json(res, 200, out) : (res.writeHead(202), res.end());
+  }
+  const r = await one(msg);
+  return r ? json(res, 200, r) : (res.writeHead(202), res.end());
+}
+
+/** Read an SSE response body, calling onEvent(event, data) per message. */
+async function readSse(body, onEvent) {
+  const decoder = new TextDecoder();
+  let buf = '';
+  for await (const chunk of body) {
+    buf += decoder.decode(chunk, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      const event = (block.match(/^event: ?(.*)$/m) || [])[1] || 'message';
+      const data = (block.match(/^data: ?(.*)$/m) || [])[1];
+      if (data !== undefined) onEvent(event, JSON.parse(data));
+    }
+  }
+}
+
 // ---------------------------------------------------------------------- HTTP
 /**
  * Routes, all under /studio:
@@ -208,10 +390,84 @@ async function streamModel(messages, onDelta, signal) {
  *   POST /studio/api/projects/:id/turns  { prompt } -> streamed reply (SSE)
  *   POST /studio/api/projects/:id/save   { version } -> gallery card
  */
-function createStudio({ json, readBody, gallery, studioPage }) {
-  const configured = Boolean(MODEL_URL && MODEL);
+function createStudio({ json, readBody, gallery, studioPage, googleSearch, mcpBase }) {
+  const agentMode = Boolean(AGENT_URL);
+  const configured = Boolean(MODEL && (agentMode || MODEL_URL));
+
+  /**
+   * One turn on the agent harness. Text and tool activity stream through;
+   * write_artifact calls arrive via MCP and are pushed to the browser by
+   * liveTurns as soon as they are saved.
+   */
+  async function agentTurn(project, prompt, send, res, abort, email) {
+    const started = Date.now();
+    const ticket = ensureTicket(project);
+    project.pendingPrompt = prompt;
+    save(project);
+    const firstVersion = project.versions.length + 1;
+    let text = '';
+    let usedData = false;
+    const toolNames = new Map();
+    liveTurns.set(project.id, (event, data) => {
+      if (event === 'version') send('version', data);
+      if (event === 'data') usedData = true;
+    });
+    try {
+      const resp = await fetch(`${AGENT_URL}/turn`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          build_id: project.id, prompt, model: MODEL, system: AGENT_PROMPT,
+          mcp_url: `${mcpBase}/${ticket}`,
+        }),
+        signal: abort.signal,
+      });
+      if (!resp.ok || !resp.body) throw new Error(`Agent request failed: HTTP ${resp.status} ${(await resp.text().catch(() => '')).slice(0, 300)}`);
+      await readSse(resp.body, (event, data) => {
+        if (event === 'text') { text += data.delta; send('delta', { text: data.delta }); }
+        else if (event === 'tool_start') {
+          const name = String(data.name || '').replace(/^foundry_/, '');
+          toolNames.set(data.id, name);
+          send('tool', { id: data.id, name, input: data.input || null, status: 'running' });
+        } else if (event === 'tool_input') {
+          send('tool', { id: data.id, name: toolNames.get(data.id), input: data.input || null, status: 'running' });
+        } else if (event === 'tool_end') {
+          send('tool', { id: data.id, name: toolNames.get(data.id), status: data.ok ? 'done' : 'failed', error: data.error || null });
+        } else if (event === 'error') {
+          throw new Error(data.error || 'The agent stopped with an error.');
+        }
+      });
+    } catch (e) {
+      liveTurns.delete(project.id);
+      if (!abort.signal.aborted) send('error', { error: e.message });
+      return res.end();
+    }
+    liveTurns.delete(project.id);
+
+    const fresh = load(project.id) || project;
+    delete fresh.pendingPrompt;
+    const made = fresh.versions.slice(firstVersion - 1);
+    for (const v of made) v.used_data = usedData || undefined;
+    const message = text.trim() || (made.length ? 'Here you go.' : '');
+    fresh.messages.push({ role: 'user', content: prompt });
+    fresh.messages.push({ role: 'assistant', content: message || '(no reply)' });
+    fresh.updated_at = new Date().toISOString();
+    save(fresh);
+    const last = made.at(-1);
+    console.log(`studio agent turn ${email} project=${fresh.id} ms=${Date.now() - started} versions=${made.length}`);
+    send('done', {
+      message, truncated: false, title: fresh.title,
+      version: last && { ...last, check: checkArtifact(last.html) },
+    });
+    return res.end();
+  }
 
   return async function handleStudio(req, res, url, p) {
+    // The agent harness's tool endpoint: authorized by the build's ticket,
+    // not a browser session, so it sits outside forward_auth.
+    const mcp = p.match(/^\/studio-mcp\/([A-Za-z0-9_-]+)$/);
+    if (mcp) return handleMcp(req, res, mcp[1], { json, readBody, googleSearch });
+
     const email = String(req.headers['x-forwarded-email'] || '').trim().toLowerCase();
     if (!email) return json(res, 401, { error: 'Not signed in' });
 
@@ -230,7 +486,7 @@ function createStudio({ json, readBody, gallery, studioPage }) {
     }
 
     if (p === '/studio/api/projects' && req.method === 'GET') {
-      return json(res, 200, { configured, model: MODEL || null, projects: listFor(email) });
+      return json(res, 200, { configured, model: MODEL || null, agent: agentMode, projects: listFor(email) });
     }
 
     if (p === '/studio/api/projects' && req.method === 'POST') {
@@ -279,6 +535,8 @@ function createStudio({ json, readBody, gallery, studioPage }) {
       const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       const abort = new AbortController();
       req.on('close', () => { if (!res.writableEnded) abort.abort(); });
+
+      if (agentMode) return agentTurn(project, prompt, send, res, abort, email);
 
       const started = Date.now();
       let text;
@@ -333,4 +591,4 @@ function createStudio({ json, readBody, gallery, studioPage }) {
   };
 }
 
-module.exports = { createStudio, checkArtifact, parseReply, buildMessages, SYSTEM_PROMPT };
+module.exports = { createStudio, checkArtifact, parseReply, buildMessages, SYSTEM_PROMPT, AGENT_PROMPT, STUDIO_TOOLS };

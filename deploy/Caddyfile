@@ -59,6 +59,12 @@
 		reverse_proxy publisher-mcp:8080
 	}
 
+	# The Studio agent harness calls build tools here. Each URL carries a
+	# build's ticket, which publisher-mcp checks; no browser session involved.
+	handle /studio-mcp/* {
+		reverse_proxy publisher-mcp:8080
+	}
+
 	handle /.well-known/oauth-protected-resource* {
 		reverse_proxy publisher-mcp:8080
 	}

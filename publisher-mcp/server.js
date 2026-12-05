@@ -27,7 +27,7 @@ const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject, enableEmbedding, buildPowerAppsBundle } = require('./deploy.js');
-const { discoverProjects, GoogleError } = require('./google.js');
+const { discoverProjects, searchDrive, GoogleError } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -367,7 +367,7 @@ async function handle(req, res) {
 
   // --- Studio: build artifacts with a model --------------------------------
   // Browser-driven, behind the same forward_auth as /link and /google.
-  if (p === '/studio' || p.startsWith('/studio/')) {
+  if (p === '/studio' || p.startsWith('/studio/') || p.startsWith('/studio-mcp/')) {
     return handleStudio(req, res, url, p);
   }
 
@@ -537,6 +537,15 @@ const handleStudio = createStudio({
   },
   // Read per request in demo/dev so edits show up; it is small.
   studioPage: () => fs.readFileSync(STUDIO_HTML, 'utf8'),
+  // Drive search for the agent, as the build's owner. null when they have not
+  // granted the Drive metadata scope.
+  googleSearch: async (email, query) => {
+    if (!hasScopes(email, CAN_DISCOVER)) return null;
+    const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
+    return token ? searchDrive(token, query) : null;
+  },
+  // Where the agent harness reaches the Studio tools.
+  mcpBase: (process.env.STUDIO_MCP_BASE || `${PUBLIC_BASE}/studio-mcp`).replace(/\/$/, ''),
 });
 
 // ---------------------------------------------------------------- discovery
