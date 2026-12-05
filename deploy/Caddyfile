@@ -4,10 +4,16 @@
 # and everything else (the gallery) behind oauth2-proxy.
 
 {
-	email {$ACME_EMAIL}
+	# "email <ACME_EMAIL>", or nothing when ACME_EMAIL is unset. A bare
+	# `email` with no address is a parse error, so Compose builds the line.
+	{$CADDY_GLOBAL_OPTIONS}
 }
 
 {$FOUNDRY_HOST} {
+	# "tls <cert> <key>" when TLS_CERT_FILE is set (the CertiNext UCC mounted
+	# at /certs), or nothing, which falls back to an automatic ACME certificate.
+	{$CADDY_TLS}
+
 	encode zstd gzip
 
 	# ---------------------------------------------------------------------
@@ -57,12 +63,14 @@
 		reverse_proxy publisher-mcp:8080
 	}
 
-	# The Google account-linking flow lives on the MCP server but is driven by
-	# a browser, and it binds a Google refresh token to an identity — so it
-	# must be authenticated. oauth2-proxy's upstream is the gallery, not this
-	# service, so authenticate out-of-band with forward_auth and then proxy to
-	# publisher-mcp carrying the verified identity.
-	handle /link/* {
+	# The Google account-linking flow and project discovery live on the MCP
+	# server but are driven by the browser, and both act with a person's
+	# Google token, so they must be authenticated. oauth2-proxy's upstream is
+	# the gallery, not this service, so authenticate out-of-band with
+	# forward_auth and then proxy to publisher-mcp carrying the verified
+	# identity.
+	@publisher_browser path /link/* /google/*
+	handle @publisher_browser {
 		forward_auth oauth2-proxy:4180 {
 			uri /oauth2/auth
 			# Hand publisher-mcp the same header name the gallery reads.
@@ -72,7 +80,9 @@
 			# a browser, so send it to sign in rather than showing an error.
 			@unauthenticated status 401
 			handle_response @unauthenticated {
-				redir * /oauth2/start?rd={scheme}://{host}{uri}
+				# Relative: {host} drops a non-default port, and oauth2-proxy
+				# only follows absolute rd URLs on whitelisted domains anyway.
+				redir * /oauth2/start?rd={uri}
 			}
 		}
 		reverse_proxy publisher-mcp:8080
@@ -87,7 +97,12 @@
 # ---------------------------------------------------------------------------
 # TLS notes
 #
-# By default Caddy obtains a public certificate over ACME HTTP-01, which needs
+# Production uses a CertiNext (Sectigo) UCC covering foundry.colgate.edu and
+# *.foundry.colgate.edu. Put the full chain (leaf first, then intermediates)
+# and the key in deploy/certs/, and set TLS_CERT_FILE / TLS_KEY_FILE to their
+# filenames. See deploy/README.md.
+#
+# Without those, Caddy obtains a public certificate over ACME HTTP-01, which needs
 # inbound :80 reachable from the internet. Campus firewalls frequently block
 # that. Two alternatives:
 #

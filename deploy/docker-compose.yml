@@ -20,9 +20,11 @@ services:
       - "443:443"
     environment:
       FOUNDRY_HOST: "${FOUNDRY_HOST:?set FOUNDRY_HOST in .env}"
-      ACME_EMAIL: "${ACME_EMAIL:-}"
+      CADDY_GLOBAL_OPTIONS: "${ACME_EMAIL:+email ${ACME_EMAIL}}"
+      CADDY_TLS: "${TLS_CERT_FILE:+tls /certs/${TLS_CERT_FILE} /certs/${TLS_KEY_FILE:?set TLS_KEY_FILE with TLS_CERT_FILE}}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
       - caddy_data:/data
       - caddy_config:/config
     networks:
@@ -134,6 +136,9 @@ services:
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
       TOKEN_ENCRYPTION_KEY: "${TOKEN_ENCRYPTION_KEY:?}"
+      # "1" turns on real Apps Script deployment; otherwise publish stops
+      # after validation with NOT_IMPLEMENTED. See publisher-mcp/README.md.
+      APPS_SCRIPT_LIVE: "${APPS_SCRIPT_LIVE:-}"
     volumes:
       - publisher_data:/data
     depends_on:

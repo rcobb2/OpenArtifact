@@ -1,0 +1,55 @@
+# Local smoke test on http://localhost:4747 against the real Google / Entra
+# clients. Start it with deploy/local-up.sh, not directly.
+#
+# The production stack assumes a public hostname with TLS. Locally the public
+# origin is http://localhost:4747, and "localhost" inside a container is that
+# container, so oauth2-proxy and publisher-mcp could not reach the Dex issuer.
+# Instead they share Caddy's network namespace: their localhost:4747 is Caddy,
+# exactly as the browser sees it. Caddy keeps the aliases `oauth2-proxy` and
+# `publisher-mcp` so the production Caddyfile works unchanged.
+#
+# Restarting caddy alone strands the other two in a dead namespace (502s).
+# Rerun deploy/local-up.sh instead, or restart all three together.
+
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:4747:4747"
+    environment:
+      # Site address: plain HTTP on :4747, no certificate.
+      FOUNDRY_HOST: "http://:4747"
+      CADDY_TLS: ""
+    networks: !override
+      foundry_net:
+        aliases: [oauth2-proxy, publisher-mcp]
+    depends_on: !override
+      - dex
+
+  dex:
+    environment:
+      FOUNDRY_HOST: "localhost:4747"
+      PUBLIC_SCHEME: "http"
+
+  oauth2-proxy:
+    network_mode: "service:caddy"
+    networks: !reset null
+    expose: !reset []
+    depends_on: !override
+      - caddy
+      - openartifact
+    environment:
+      OAUTH2_PROXY_OIDC_ISSUER_URL: "http://${FOUNDRY_HOST}/dex"
+      OAUTH2_PROXY_REDIRECT_URL: "http://${FOUNDRY_HOST}/oauth2/callback"
+      OAUTH2_PROXY_COOKIE_SECURE: "false"
+
+  publisher-mcp:
+    network_mode: "service:caddy"
+    networks: !reset null
+    expose: !reset []
+    depends_on: !override
+      - caddy
+      - openartifact
+    environment:
+      PUBLIC_SCHEME: "http"
+      DEX_ISSUER: "http://${FOUNDRY_HOST}/dex"
+      APPS_SCRIPT_LIVE: "1"

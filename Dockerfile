@@ -7,6 +7,9 @@ COPY public ./public
 COPY seed ./seed
 
 ENV DATA_DIR=/data PORT=4747 NODE_NO_WARNINGS=1
+# A new named volume copies this directory's ownership; without it /data is
+# root-owned and the gallery, running as `node`, cannot write.
+RUN mkdir -p /data && chown node:node /data
 VOLUME /data
 EXPOSE 4747
 

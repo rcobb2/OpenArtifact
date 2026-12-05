@@ -30,6 +30,10 @@ valid `@colgate.edu` session.
   - `https://<FOUNDRY_HOST>/dex/callback` — sign-in
   - `https://<FOUNDRY_HOST>/link/google/callback` — Apps Script account linking
 - Enable the **Apps Script API** on the project (Library → Apps Script API)
+- Data Access scopes: `openid`, `email`, `drive.metadata.readonly`, `script.projects`,
+  `script.projects.readonly`, `script.deployments`, `script.deployments.readonly`. Everyone grants
+  the read-only set so the gallery can list the Apps Script projects they own or are shared on
+  (Drive metadata only, never contents); people who publish also grant the two write scopes.
 
 **Microsoft Entra admin center** → App registrations → *New registration*
 
@@ -44,23 +48,61 @@ valid `@colgate.edu` session.
   your directory leaves `mail` empty for some accounts, add the `upn` claim and confirm it is the
   `@colgate.edu` form rather than an `onmicrosoft.com` one.
 
-## 2. Bring the stack up
+## 2. DNS and certificate
+
+Ask the network team for two records pointing at the host:
+
+- `foundry.colgate.edu`
+- `*.foundry.colgate.edu` (per-app short names)
+
+Request a UCC from CertiNext with **both** names as SANs. A wildcard does not cover the bare
+`foundry.colgate.edu`, and it only covers one level. Generate the key and CSR on the host:
 
 ```bash
-cp .env.example .env
+mkdir -p certs && chmod 700 certs
 ```
 
 ```bash
-$EDITOR .env
+openssl req -new -newkey rsa:2048 -nodes -keyout certs/privkey.pem -out certs/foundry.csr \
+  -subj "/CN=foundry.colgate.edu" \
+  -addext "subjectAltName=DNS:foundry.colgate.edu,DNS:*.foundry.colgate.edu"
+```
+
+When it is issued, download the PEM with the full chain (leaf first, then intermediates) as
+`certs/fullchain.pem`, and set `TLS_CERT_FILE=fullchain.pem` and `TLS_KEY_FILE=privkey.pem`.
+With both empty, Caddy falls back to an ACME certificate for the bare host only.
+
+Public certificates are capped at 200 days, dropping to 100 in March 2027, so renew with
+acme.sh against Sectigo's ACME endpoint rather than by hand. Install into the same two files and
+have it reload Caddy, which does not watch certificate files:
+
+```bash
+acme.sh --install-cert -d foundry.colgate.edu \
+  --fullchain-file "$PWD/certs/fullchain.pem" --key-file "$PWD/certs/privkey.pem" \
+  --reloadcmd "docker compose -f $PWD/docker-compose.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile --force"
+```
+
+`--force` matters: the Caddyfile has not changed, and without it Caddy skips the reload and keeps
+serving the old certificate.
+
+## 3. Bring the stack up
+
+The secrets live in Bitwarden Secrets Manager. Render `.env` from them, keeping only the keys in
+`.env.example`:
+
+```bash
+BWS_PROJECT_ID=<project uuid> ./render-env.sh
 ```
 
 ```bash
 docker compose up -d --build
 ```
 
-Point DNS for `<FOUNDRY_HOST>` at the host first — Caddy requests a certificate on startup.
+To try the stack on a laptop first, `BWS_PROJECT_ID=<uuid> ./local-up.sh` serves it on
+<http://localhost:4747>. The Google client then also needs `http://localhost:4747/dex/callback` and
+`http://localhost:4747/link/google/callback` as redirect URIs.
 
-## 3. Verify
+## 4. Verify
 
 ```bash
 curl -s https://<FOUNDRY_HOST>/dex/.well-known/openid-configuration | head -20
@@ -86,7 +128,7 @@ injected one:
 curl -s https://<FOUNDRY_HOST>/api/me -H 'X-Forwarded-Email: president@colgate.edu' -b "$COOKIE"
 ```
 
-## 4. Register the connector in Claude
+## 5. Register the connector in Claude
 
 Organization settings → Connectors → *Add custom connector*
 
@@ -103,7 +145,36 @@ Then package `plugin/colgate-app-builder` as an Organization Plugin and enable i
 group. Note that **Skills must be enabled** under Organization settings → Library → Policy, or
 plugins stop working.
 
-## 5. Per-user prerequisite for Apps Script
+### OpenCode 2
+
+Deploy the `opencode-foundry` public client from `dex.yaml` before signing in.
+Merge these fields into `~/.config/opencode/opencode.json`, keeping any existing
+skill paths and servers. Replace the checkout path and Foundry hostname:
+
+```json
+{
+  "skills": { "paths": ["/path/to/openartifact/plugin/colgate-app-builder/skills"] },
+  "mcp": {
+    "servers": {
+      "colgate-foundry": {
+        "type": "remote",
+        "url": "https://foundry.colgate.edu/mcp",
+        "protocol": "legacy",
+        "oauth": {
+          "client_id": "opencode-foundry",
+          "redirect_uri": "http://127.0.0.1:19876/callback",
+          "scope": "openid email profile audience:server:client_id:claude-foundry"
+        }
+      }
+    }
+  }
+}
+```
+
+In OpenCode, open `/mcps`, select `colgate-foundry`, and sign in. This client
+uses PKCE and needs no shared secret.
+
+## 6. Per-user prerequisite for Apps Script
 
 Each person publishing to Apps Script must, once, visit
 <https://script.google.com/home/usersettings> and turn **Google Apps Script API** to **On**.
