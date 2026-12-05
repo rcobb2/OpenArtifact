@@ -195,6 +195,7 @@
       <select id="versionSel" title="Version"></select>
       <div class="seg" id="viewSeg"><button data-v="preview" class="on">Preview</button><button data-v="code">Code</button></div>
       <div class="seg" id="deviceSeg"><button data-d="desktop" class="on" title="Desktop">🖥</button><button data-d="phone" title="Phone">📱</button></div>
+      <div class="seg" id="schemeSeg" title="Preview in light or dark mode"><button data-s="" class="on" title="Follow your system">Auto</button><button data-s="light" title="Light">☀</button><button data-s="dark" title="Dark">☾</button></div>
       <span class="spacer" style="flex:1"></span>
       <button class="btn ghost" id="reloadBtn" title="Reload the preview">⟳</button>
       <button class="btn ghost" id="wideBtn" title="Hide the chat">⛶</button>
@@ -212,7 +213,7 @@
 'use strict';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const S = { configured: true, project: null, version: null, view: 'preview', device: 'desktop', busy: false };
+const S = { configured: true, project: null, version: null, view: 'preview', device: 'desktop', scheme: '', busy: false };
 
 const EXAMPLES = [
   'A weekly office-hours grid with a search box',
@@ -383,6 +384,9 @@ function renderCanvas() {
   const f = document.createElement('iframe');
   f.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads');
   f.title = 'Preview';
+  // An iframe's prefers-color-scheme follows the color-scheme of the iframe
+  // element, so this previews light or dark without touching the OS setting.
+  if (S.scheme) f.style.colorScheme = S.scheme;
   f.srcdoc = v.html;
   c.innerHTML = '';
   c.appendChild(f);
@@ -396,6 +400,11 @@ for (const b of document.querySelectorAll('#viewSeg button')) b.onclick = () => 
 for (const b of document.querySelectorAll('#deviceSeg button')) b.onclick = () => {
   S.device = b.dataset.d;
   document.querySelectorAll('#deviceSeg button').forEach((x) => x.classList.toggle('on', x === b));
+  renderCanvas();
+};
+for (const b of document.querySelectorAll('#schemeSeg button')) b.onclick = () => {
+  S.scheme = b.dataset.s;
+  document.querySelectorAll('#schemeSeg button').forEach((x) => x.classList.toggle('on', x === b));
   renderCanvas();
 };
 $('#reloadBtn').onclick = renderCanvas;

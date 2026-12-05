@@ -30,6 +30,27 @@ the Google/Microsoft boundary is the thing to avoid, not the thing to build.
 Both targets are React + TypeScript, built with Vite. Keep the UI in `src/`, keep every call to
 campus data behind a thin, named service module, and keep the bundle self-contained.
 
+### Design
+
+Every app supports **light and dark mode**, following the viewer's system setting. Define each
+color once as a CSS variable, switch them with `prefers-color-scheme`, and use `var(--…)`
+everywhere else, including charts and SVG:
+
+```css
+:root { color-scheme: light dark;
+  --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --border: #e2e0d9;
+  --accent: #821019; --accent-text: #821019; --on-accent: #ffffff; }
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #121110; --surface: #1c1b19; --text: #ecebe8; --muted: #a3a19b; --border: #34322e;
+  --accent: #a52a37; --accent-text: #f2a0a7; --on-accent: #ffffff; } }
+```
+
+`--accent` (Colgate maroon) fills buttons and highlights, with `--on-accent` text on top.
+`--accent-text` is for maroon text and links: plain maroon is unreadable on a dark background,
+so dark mode uses a lighter shade. Use the system font stack
+(`system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`), cards on `var(--surface)` with a
+1px `var(--border)` border and 8px radius, and make sure text has enough contrast in both modes.
+
 ### Google Apps Script
 
 Bundle the whole UI into a single `index.html` with

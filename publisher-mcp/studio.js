@@ -65,10 +65,20 @@ const AGENT_FORMAT = `How to work:
 const RULES = `Design (Colgate):
 - Clean, friendly, generous spacing. System font stack:
   system-ui, -apple-system, "Segoe UI", Roboto, sans-serif.
-- Colors: Colgate maroon #821019 for primary actions and accents, #1d1d1b text, #6b6b66
-  secondary text, #f7f7f5 page background, white cards with a 1px #e2e0d9 border and 8px radius.
+- Light and dark mode, following the viewer's system setting. Define every color once as a
+  CSS variable and switch them with prefers-color-scheme; never hard-code a color elsewhere.
+  Start the stylesheet with exactly these, then use var(--…) everywhere (charts and SVG too):
+    :root { color-scheme: light dark;
+      --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --border: #e2e0d9;
+      --accent: #821019; --accent-text: #821019; --on-accent: #ffffff; }
+    @media (prefers-color-scheme: dark) { :root {
+      --bg: #121110; --surface: #1c1b19; --text: #ecebe8; --muted: #a3a19b; --border: #34322e;
+      --accent: #a52a37; --accent-text: #f2a0a7; --on-accent: #ffffff; } }
+  --accent fills buttons and highlights (with --on-accent text on top); --accent-text is for
+  maroon-colored text and links, which needs the lighter shade in dark mode to stay readable.
+  Cards: var(--surface) with a 1px var(--border) border and 8px radius.
 - Responsive: works on a phone and a laptop. Accessible: labels on inputs, real buttons,
-  enough contrast.
+  enough contrast in both modes.
 - Put all CSS in a <style> tag and all JavaScript in a <script> tag in the same file.
 
 Rules (these are checked; a file that breaks one cannot be saved):

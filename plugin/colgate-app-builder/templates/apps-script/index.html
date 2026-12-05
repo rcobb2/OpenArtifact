@@ -4,6 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Colgate App</title>
+    <style>
+      /* Colgate light/dark tokens (see SKILL.md, Design). Use var(--...) everywhere. */
+      :root { color-scheme: light dark;
+        --bg: #f7f7f5; --surface: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --border: #e2e0d9;
+        --accent: #821019; --accent-text: #821019; --on-accent: #ffffff; }
+      @media (prefers-color-scheme: dark) { :root {
+        --bg: #121110; --surface: #1c1b19; --text: #ecebe8; --muted: #a3a19b; --border: #34322e;
+        --accent: #a52a37; --accent-text: #f2a0a7; --on-accent: #ffffff; } }
+      body { margin: 0; background: var(--bg); color: var(--text);
+        font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    </style>
   </head>
   <body>
     <div id="root"></div>
