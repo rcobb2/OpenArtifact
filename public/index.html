@@ -1002,8 +1002,14 @@ async function loadMe() {
   try { state.me = await api('/api/me'); } catch { return; }
   if (!state.me.multi_user) return;
   $('#whoami').classList.add('on');
-  $('#whoamiName').textContent = state.me.name || state.me.email;
+  // Email, not name: behind Dex, the "user" header is an opaque subject id.
+  $('#whoamiName').textContent = state.me.email || state.me.name;
   $('#whoamiAdmin').hidden = !state.me.is_admin;
+  // Vault-only tools: git backup and Drive import belong to the single-user
+  // OpenArtifact vault. The Foundry backs up at the volume level and brings in
+  // Google files through the Studio and project discovery.
+  $('#gitBtn').hidden = true;
+  $('#driveBtn').hidden = true;
   $('#mineBtn').hidden = false;
   $('#studioBtn').hidden = false;
   $('#mineBtn').textContent = '\u25CE My apps';
