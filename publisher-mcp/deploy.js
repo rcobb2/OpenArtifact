@@ -228,58 +228,7 @@ async function deployExistingProject({ accessToken, scriptId, launchUrl = '' }) 
   });
 }
 
-/**
- * Let a hand-written web app be shown inside the Foundry. Apps Script refuses
- * framing unless doGet's output opts in, so rename the owner's doGet and add a
- * wrapper file that calls it and sets ALLOWALL. Their own code is otherwise
- * untouched, and ContentService output (which cannot be framed) passes
- * through unchanged. Publishes the editor's current code as a new version of
- * the existing deployment, so the URL is unchanged; the owner confirms that.
- */
-const WRAPPED_DOGET = 'foundryOriginalDoGet_';
-const EMBED_FILE = 'FoundryEmbed';
-const EMBED_SOURCE = `/**
- * Added by the Colgate App Foundry so this app can be shown inside the
- * Foundry gallery. Your doGet was renamed to ${WRAPPED_DOGET}; edit that one.
- * Removing this file (and renaming it back) stops inline viewing.
- */
-function doGet(e) {
-  var out = ${WRAPPED_DOGET}(e);
-  if (out && typeof out.setXFrameOptionsMode === 'function') {
-    out.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-  }
-  return out;
-}
-`;
-
-async function enableEmbedding({ accessToken, scriptId, launchUrl }) {
-  const { files: current = [] } = await api(accessToken, 'GET', `/projects/${scriptId}/content`);
-  if (!current.some((f) => f.name === EMBED_FILE)) {
-    const DOGET = /function\s+doGet\s*\(/;
-    const holders = current.filter((f) => f.type === 'SERVER_JS' && DOGET.test(f.source || ''));
-    if (holders.length !== 1) {
-      throw new Error(holders.length
-        ? 'More than one file defines doGet(); fix that in the editor first.'
-        : 'The project has no doGet() function.');
-    }
-    holders[0].source = holders[0].source.replace(DOGET, `function ${WRAPPED_DOGET}(`);
-    current.push({ name: EMBED_FILE, type: 'SERVER_JS', source: EMBED_SOURCE });
-  }
-  // Only offered for a ready deployment, so these are the settings it already
-  // runs with; the editor's manifest may simply not record them.
-  const manifestFile = current.find((f) => f.type === 'JSON' && f.name === 'appsscript');
-  if (!manifestFile) throw new Error('The project has no appsscript.json manifest.');
-  let manifest;
-  try { manifest = JSON.parse(manifestFile.source); }
-  catch { throw new Error('The project\'s appsscript.json is not valid JSON.'); }
-  manifest.webapp = { access: 'DOMAIN', executeAs: 'USER_ACCESSING' };
-  manifestFile.source = JSON.stringify(manifest, null, 2);
-  return deployAppsScript({
-    accessToken, title: '', files: fromScriptFiles(current), previous: { scriptId, launchUrl },
-  });
-}
-
 module.exports = {
-  deployAppsScript, deployExistingProject, enableEmbedding, toScriptFiles, fromScriptFiles,
+  deployAppsScript, deployExistingProject, toScriptFiles, fromScriptFiles,
   assertSafeManifest,
 };

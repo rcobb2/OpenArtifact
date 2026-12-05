@@ -745,9 +745,8 @@ var DATASETS = ${JSON.stringify(datasets, null, 2)};
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('index')
     .setTitle(${JSON.stringify(project.title)})
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
-    // Lets the Foundry gallery show the app inline.
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  // Google's default X-Frame-Options: other sites can't frame the app.
 }
 
 /** Called by foundry.data(name) in the page. Reads the range live, as the viewer. */

@@ -1351,6 +1351,10 @@ async function handle(req, res, ctx) {
     const a = getArtifact(m[1]);
     if (!a) throw httpError(404, 'Artifact not found');
     await assertCanView(user, a);
+    // Google apps refuse to be framed by other sites, so go straight there.
+    if (a.runtime === 'apps-script' && a.launch_url) {
+      return send(res, 302, '', { Location: a.launch_url, 'Cache-Control': 'no-store' });
+    }
     const tagsHtml = a.tags.map(t => `<span class="tag">${escHtml(t)}</span>`).join('');
     // A deployed app runs live from its vendor runtime (launch_url is limited
     // to LAUNCH_URL_HOSTS); it needs its own origin to see the viewer's

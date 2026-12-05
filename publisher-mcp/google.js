@@ -122,22 +122,6 @@ function classify(deployment) {
   return { status: 'ready', ...out };
 }
 
-/**
- * Whether the deployed code lets other sites show it in a frame. Apps Script
- * sends X-Frame-Options: SAMEORIGIN unless doGet opts out, and a page cannot
- * detect the refusal afterwards, so read the deployed version's source.
- * null when the source is not readable with this access.
- */
-const ALLOWALL = /setXFrameOptionsMode\s*\(\s*HtmlService\.XFrameOptionsMode\.ALLOWALL\s*\)/;
-async function embeddable(token, scriptId, version) {
-  try {
-    const { files = [] } = await get(token, `${SCRIPT_API}/projects/${scriptId}/content?versionNumber=${version}`);
-    return files.some((f) => f.type === 'SERVER_JS' && ALLOWALL.test(f.source || ''));
-  } catch {
-    return null;
-  }
-}
-
 /** One project's card data, or null when the viewer should not see it. */
 async function inspect(token, file) {
   const base = {
@@ -153,7 +137,6 @@ async function inspect(token, file) {
   try {
     const { deployments } = await get(token, `${SCRIPT_API}/projects/${file.id}/deployments`);
     info = classify(pickWebApp(deployments));
-    if (info.launchUrl) info.embeddable = await embeddable(token, file.id, info.version);
   } catch (e) {
     // The project is visible in Drive but its deployments are not readable
     // with this access level. Still worth showing, with a way to open it.

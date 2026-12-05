@@ -652,10 +652,8 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('own ready app uses its newest versioned web app',
         by[PROJ.readyMine]?.status === 'ready' && by[PROJ.readyMine].launchUrl === SCRIPT_URL('d1')
         && by[PROJ.readyMine].version === 2, JSON.stringify(by[PROJ.readyMine]));
-      check('deployed code that allows framing is embeddable', by[PROJ.readyMine]?.embeddable === true);
-      check('deployed code without it is not', by[PROJ.sharedReady]?.embeddable === false);
-      check('embedding is checked against the deployed version, not HEAD',
-        googleCalls.some((c) => c.path.endsWith(`${PROJ.readyMine}/content`) && c.search === '?versionNumber=2'));
+      check('discovery no longer reads deployed code to check framing',
+        !googleCalls.some((c) => c.path.endsWith(`${PROJ.readyMine}/content`)));
       check('app shared with them is listed with its owner',
         by[PROJ.sharedReady]?.status === 'ready' && by[PROJ.sharedReady].ownedByMe === false
         && by[PROJ.sharedReady].owner.email === 'frank@colgate.edu');
@@ -697,26 +695,9 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         && manifest.timeZone === 'America/New_York', JSON.stringify(manifest));
     }
 
-    console.log('\ndiscovery: showing a hand-written app inline');
     {
-      const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.draft}/embed`, { method: 'POST' });
-      check('embed refuses a project with no web app yet', r.status === 400);
-    }
-    {
-      googleCalls.length = 0;
       const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.plain}/embed`, { method: 'POST' });
-      const body = await r.json();
-      check('owner enables inline viewing', r.status === 200 && body.updated === true, JSON.stringify(body));
-      const put = googleCalls.find((c) => c.method === 'PUT' && c.path.endsWith('/content'));
-      const files = put ? JSON.parse(put.body).files : [];
-      const code = files.find((f) => f.name === 'Code')?.source || '';
-      const wrap = files.find((f) => f.name === 'FoundryEmbed')?.source || '';
-      check('their doGet is renamed, not rewritten',
-        /function foundryOriginalDoGet_\(/.test(code) && !/function doGet\(/.test(code), code);
-      check('a wrapper doGet sets ALLOWALL', /function doGet\(e\)/.test(wrap) && /ALLOWALL/.test(wrap));
-      check('the existing deployment is updated, so the URL is unchanged',
-        googleCalls.some((c) => c.method === 'PUT' && c.path.endsWith('/deployments/d7'))
-        && !googleCalls.some((c) => c.method === 'POST' && c.path.endsWith('/deployments')));
+      check('the old "show it inline" route is gone', r.status === 404);
     }
 
     console.log('\nstudio');
@@ -934,9 +915,9 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         manifest.webapp?.access === 'DOMAIN' && manifest.webapp.executeAs === 'USER_ACCESSING'
         && JSON.stringify(manifest.oauthScopes) === '["https://www.googleapis.com/auth/spreadsheets.readonly"]'
         && manifest.dependencies?.enabledAdvancedServices?.[0]?.serviceId === 'sheets', files.appsscript);
-      check('Code.gs reads each attached range live and allows the gallery to frame it',
+      check('Code.gs reads each attached range live and does not allow framing',
         /function getDataset\(name\)/.test(files.Code || '') && files.Code.includes(SHEET_ID) && files.Code.includes("'Shifts'!A:E")
-        && /ALLOWALL/.test(files.Code) && /Ask erin@colgate\.edu to share it/.test(files.Code));
+        && !/setXFrameOptionsMode/.test(files.Code) && /Ask erin@colgate\.edu to share it/.test(files.Code));
       check('the published page has the helper but no data snapshot',
         /id="foundry-runtime"/.test(files.index || '') && !/<script type="application\/json" id="foundry-data-/.test(files.index || '<script type="application/json" id="foundry-data-'));
       const cards = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?owner=erin@colgate.edu&runtime=apps-script`,
