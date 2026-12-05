@@ -1117,6 +1117,17 @@ async function handle(req, res, ctx) {
     const a = getArtifact(m[1]);
     if (!a) throw httpError(404, 'Artifact not found');
     const tagsHtml = a.tags.map(t => `<span class="tag">${escHtml(t)}</span>`).join('');
+    // A deployed app runs live from its vendor runtime (launch_url is limited
+    // to LAUNCH_URL_HOSTS); it needs its own origin to see the viewer's
+    // sign-in. Stored HTML stays in the opaque-origin sandbox.
+    const live = a.runtime && a.runtime !== 'static-preview';
+    const frameSrc = live ? a.launch_url : `/raw/${a.id}`;
+    const sandbox = live
+      ? 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation'
+      : 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock';
+    const primary = live
+      ? (a.launch_url ? `<a class="btn" href="${escHtml(a.launch_url)}" target="_blank" rel="noopener noreferrer">Open in new tab &#8599;</a>` : '')
+      : `<a class="btn" href="/raw/${a.id}?download=1">&#8659; Download</a>`;
     const shareHtml = `<!doctype html>
 <html lang="en">
 <head>
@@ -1149,11 +1160,13 @@ async function handle(req, res, ctx) {
   <div class="title">${escHtml(a.title)}</div>
   ${tagsHtml ? `<div class="tags">${tagsHtml}</div>` : ''}
   <div class="actions">
-    <a class="btn" href="/raw/${a.id}?download=1">&#8659; Download</a>
+    ${primary}
     <a class="btn" href="/">&#8962; Vault</a>
   </div>
 </header>
-<iframe src="/raw/${a.id}" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" title="${escHtml(a.title)}"></iframe>
+${live && !a.launch_url
+    ? `<p style="padding:40px;text-align:center;color:var(--muted)">${a.deploy_status === 'failed' ? 'Deploy failed.' : 'Awaiting deployment.'}</p>`
+    : `<iframe src="${escHtml(frameSrc)}" sandbox="${sandbox}" title="${escHtml(a.title)}"></iframe>`}
 </body>
 </html>`;
     return send(res, 200, shareHtml, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });

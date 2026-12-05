@@ -26,7 +26,8 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
-const { deployAppsScript, buildPowerAppsBundle } = require('./deploy.js');
+const { deployAppsScript, deployExistingProject, enableEmbedding, buildPowerAppsBundle } = require('./deploy.js');
+const { discoverProjects, GoogleError } = require('./google.js');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const FOUNDRY_HOST = process.env.FOUNDRY_HOST || 'localhost';
@@ -40,12 +41,30 @@ const ALLOWED_DOMAIN = (process.env.ALLOWED_EMAIL_DOMAIN || 'colgate.edu').toLow
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
 
-/** Scopes the Apps Script deploy path needs. Narrow on purpose. */
-const GOOGLE_SCOPES = [
-  'https://www.googleapis.com/auth/script.projects',
-  'https://www.googleapis.com/auth/script.deployments',
-  'openid', 'email',
-];
+/**
+ * Two levels of Google consent, both narrow on purpose.
+ *
+ *   viewer   everyone: see which Apps Script projects you own or have been
+ *            shared on (Drive metadata only, never file contents) and read
+ *            their deployments, so the gallery can show them
+ *   creator  also create, update and deploy projects as you
+ */
+const G = 'https://www.googleapis.com/auth/';
+const SCOPE_TIERS = {
+  viewer: ['openid', 'email', `${G}drive.metadata.readonly`,
+    `${G}script.projects.readonly`, `${G}script.deployments.readonly`],
+  creator: ['openid', 'email', `${G}drive.metadata.readonly`,
+    `${G}script.projects`, `${G}script.deployments`],
+};
+const CAN_DISCOVER = [`${G}drive.metadata.readonly`];
+const CAN_PUBLISH = [`${G}script.projects`, `${G}script.deployments`];
+
+const hasScopes = (email, needed) => {
+  const granted = new Set(tokenStore.grantedScopes(email));
+  return needed.every((sc) => granted.has(sc));
+};
+/** The tier to ask for when linking: never downgrade someone who can publish. */
+const linkTier = (email, wanted) => (wanted === 'creator' || hasScopes(email, CAN_PUBLISH) ? 'creator' : 'viewer');
 
 const RUNTIMES = new Set(['apps-script', 'power-apps', 'static-preview']);
 
@@ -186,7 +205,7 @@ function needsGoogleLink(email) {
         + `works with delegated user credentials — service accounts are not supported.\n\n`
         + `Two steps, once:\n`
         + `1. Turn on "Google Apps Script API" at https://script.google.com/home/usersettings\n`
-        + `2. Link your account at ${PUBLIC_BASE}/link/google\n\n`
+        + `2. Link your account at ${PUBLIC_BASE}/link/google?tier=creator\n\n`
         + `Then run this tool again. Don't retry before the user confirms both are done.`,
     }],
   };
@@ -220,6 +239,14 @@ async function callTool(name, args, user) {
   // runtimes that is the UI bundle a reviewer would want to look at.
   const bundle = files['index.html'] || Object.values(files)[0];
 
+  // galleryDelete runs with the service token, so ownership is checked here:
+  // without this, anyone could delete anyone's card by passing its id.
+  let previous = null;
+  if (replaces) {
+    previous = (await galleryListMine(user.email)).find((a) => a.id === replaces);
+    if (!previous) throw new Error(`replaces: ${replaces} is not one of your apps (see list_my_foundry_apps)`);
+  }
+
   let launchUrl = '';
   let externalId = '';
   let deployStatus = 'none';
@@ -229,8 +256,11 @@ async function callTool(name, args, user) {
     const token = await tokenStore.getGoogleAccessToken(user.email, {
       clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET,
     });
-    if (!token) return needsGoogleLink(user.email);
-    const result = await deployAppsScript({ accessToken: token, title, files });
+    if (!token || !hasScopes(user.email, CAN_PUBLISH)) return needsGoogleLink(user.email);
+    const reuse = previous?.runtime === 'apps-script' && previous.external_id
+      ? { scriptId: previous.external_id, launchUrl: previous.launch_url }
+      : null;
+    const result = await deployAppsScript({ accessToken: token, title, files, previous: reuse });
     launchUrl = result.launchUrl;
     externalId = result.scriptId;
     deployStatus = 'deployed';
@@ -238,7 +268,9 @@ async function callTool(name, args, user) {
       ? `SIMULATED deployment (demo mode) — nothing was deployed to Google. In a real run this `
         + `would be an Apps Script web app owned by ${user.email}, restricted to colgate.edu and `
         + `executing as whoever opens it. ${result.fileCount} file(s) mapped onto the Apps Script layout.`
-      : `Deployed to Apps Script as ${user.email}, domain-restricted, executing as the viewer.`;
+      : `${result.updated ? `Updated` : 'Deployed'} to Apps Script as ${user.email}, `
+        + `domain-restricted, executing as the viewer.`
+        + (result.updated ? ` Now version ${result.versionNumber}; the launch URL is unchanged.` : '');
   } else if (runtime === 'power-apps') {
     const result = buildPowerAppsBundle({ title, files });
     deployStatus = 'pending';
@@ -330,6 +362,12 @@ async function handle(req, res) {
     return handleGoogleLink(req, res, url, p);
   }
 
+  // --- Discovery: the viewer's Apps Script projects -------------------------
+  // Same forward_auth as /link, so the email header is verified.
+  if (p === '/google/projects' || p.startsWith('/google/projects/')) {
+    return handleGoogleProjects(req, res, url, p);
+  }
+
   // --- MCP ----------------------------------------------------------------
   if (p === '/mcp' || p === '/mcp/') {
     if (req.method === 'GET') {
@@ -417,18 +455,21 @@ async function handleGoogleLink(req, res, url, p) {
   }
 
   if (p === '/link/google') {
+    const tier = linkTier(email, url.searchParams.get('tier'));
     const state = crypto.randomBytes(16).toString('hex');
-    linkStates.set(state, { email, expires: Date.now() + 10 * 60_000 });
+    linkStates.set(state, { email, tier, expires: Date.now() + 10 * 60_000 });
     const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     auth.searchParams.set('client_id', GOOGLE_CLIENT_ID);
     auth.searchParams.set('redirect_uri', `${PUBLIC_BASE}/link/google/callback`);
     auth.searchParams.set('response_type', 'code');
-    auth.searchParams.set('scope', GOOGLE_SCOPES.join(' '));
+    auth.searchParams.set('scope', SCOPE_TIERS[tier].join(' '));
     // offline + consent is what actually yields a refresh token; without
     // prompt=consent Google omits it on re-authorization.
     auth.searchParams.set('access_type', 'offline');
     auth.searchParams.set('prompt', 'consent');
-    auth.searchParams.set('include_granted_scopes', 'true');
+    // No include_granted_scopes: Google tracks grants per Cloud project, so it
+    // would fold in anything else the project was ever granted (e.g. Drive)
+    // and the stored refresh token would carry it too.
     auth.searchParams.set('login_hint', email);
     auth.searchParams.set('hd', ALLOWED_DOMAIN);
     auth.searchParams.set('state', state);
@@ -462,12 +503,97 @@ async function handleGoogleLink(req, res, url, p) {
   } catch (e) {
     return html(res, 502, page('Link failed', esc(e.message)));
   }
+  discoveryCache.delete(email);
 
+  if (entry.tier !== 'creator') {
+    res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
+    return res.end();
+  }
   return html(res, 200, page('Google account linked',
-    `${esc(email)} can now publish to Apps Script from Claude.<br><br>`
+    `${esc(email)} can now publish to Apps Script from Claude or OpenCode, and the gallery `
+    + `shows the Apps Script projects you own or that are shared with you. `
+    + `<a href="/">Back to the gallery</a>.<br><br>`
     + `If you haven't already, turn on <b>Google Apps Script API</b> at `
     + `<a href="https://script.google.com/home/usersettings">script.google.com/home/usersettings</a> — `
     + `the API returns an opaque error without it.`));
+}
+
+// ---------------------------------------------------------------- discovery
+const DISCOVERY_TTL_MS = 2 * 60_000;
+const discoveryCache = new Map(); // email -> { at, projects }
+
+/** Apps Script cards already in the gallery, by script id. */
+async function galleryScriptIds() {
+  const resp = await fetch(`${GALLERY}/api/artifacts?runtime=apps-script`, {
+    headers: { Authorization: `Bearer ${INTERNAL_API_TOKEN}` },
+  });
+  if (!resp.ok) return new Map();
+  return new Map((await resp.json()).filter((a) => a.external_id).map((a) => [a.external_id, a.id]));
+}
+
+/** This person's projects, from cache unless stale or `fresh`. */
+async function discoverFor(email, token, { fresh = false } = {}) {
+  const cached = discoveryCache.get(email);
+  if (!fresh && cached && Date.now() - cached.at < DISCOVERY_TTL_MS) return cached.projects;
+  const projects = await discoverProjects(token);
+  const known = await galleryScriptIds();
+  for (const pr of projects) pr.gallery_id = known.get(pr.id) || null;
+  discoveryCache.set(email, { at: Date.now(), projects });
+  return projects;
+}
+
+async function handleGoogleProjects(req, res, url, p) {
+  const email = String(req.headers['x-forwarded-email'] || '').trim().toLowerCase();
+  if (!email || !email.endsWith('@' + ALLOWED_DOMAIN)) return json(res, 401, { error: 'Not signed in' });
+  const creds = { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET };
+
+  if (p === '/google/projects' && req.method === 'GET') {
+    const linkUrl = `/link/google?tier=${linkTier(email)}`;
+    if (DEMO) return json(res, 200, { linked: true, demo: true, projects: [] });
+    if (!hasScopes(email, CAN_DISCOVER)) {
+      return json(res, 200, { linked: tokenStore.isLinked(email), needs: 'link', link_url: linkUrl, projects: [] });
+    }
+    const token = await tokenStore.getGoogleAccessToken(email, creds);
+    if (!token) return json(res, 200, { linked: false, needs: 'link', link_url: linkUrl, projects: [] });
+    let projects;
+    try {
+      projects = await discoverFor(email, token, { fresh: url.searchParams.get('refresh') === '1' });
+    } catch (e) {
+      return json(res, e instanceof GoogleError && e.status < 500 ? 403 : 502, { error: e.message });
+    }
+    return json(res, 200, { linked: true, can_publish: hasScopes(email, CAN_PUBLISH), projects });
+  }
+
+  const m = p.match(/^\/google\/projects\/([A-Za-z0-9_-]{20,})\/(deploy|embed)$/);
+  if (m && req.method === 'POST') {
+    // The session cookie is SameSite=Lax, so a cross-site POST arrives without
+    // it; checking the origin as well costs nothing.
+    if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') {
+      return json(res, 403, { error: 'Cross-site request refused' });
+    }
+    if (!hasScopes(email, CAN_PUBLISH)) {
+      return json(res, 403, { error: 'Deploying needs publishing access to Google.', link_url: '/link/google?tier=creator' });
+    }
+    const token = await tokenStore.getGoogleAccessToken(email, creds);
+    if (!token) return json(res, 403, { error: 'Google account not linked.', link_url: '/link/google?tier=creator' });
+    // Only something this person saw in their own gallery, and could edit.
+    const seen = (await discoverFor(email, token)).find((pr) => pr.id === m[1]);
+    if (!seen || !seen.canEdit) return json(res, 404, { error: 'Not one of your editable projects.' });
+    if (m[2] === 'embed' && !(seen.status === 'ready' && seen.launchUrl)) {
+      return json(res, 400, { error: 'Only a published colgate.edu web app that runs as the viewer can be shown inline.' });
+    }
+    let result;
+    try {
+      const args = { accessToken: token, scriptId: m[1], launchUrl: seen.launchUrl || '' };
+      result = m[2] === 'embed' ? await enableEmbedding(args) : await deployExistingProject(args);
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
+    discoveryCache.delete(email);
+    return json(res, 200, { launch_url: result.launchUrl, version: result.versionNumber, updated: result.updated });
+  }
+
+  return json(res, 404, { error: 'Not found' });
 }
 
 const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8">

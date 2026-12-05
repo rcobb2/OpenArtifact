@@ -19,7 +19,7 @@ const APPS_SCRIPT_LIVE = /^(1|true|yes)$/i.test(process.env.APPS_SCRIPT_LIVE || 
  * Never set FOUNDRY_DEMO in a real deployment.
  */
 const DEMO = /^(1|true|yes)$/i.test(process.env.FOUNDRY_DEMO || '');
-const SCRIPT_API = 'https://script.googleapis.com/v1';
+const SCRIPT_API = process.env.GOOGLE_SCRIPT_API || 'https://script.googleapis.com/v1';
 
 /** Apps Script expects a specific file layout; map our filenames onto it. */
 function toScriptFiles(files) {
@@ -96,7 +96,7 @@ async function api(accessToken, method, path, body) {
  *   https://www.googleapis.com/auth/script.projects
  *   https://www.googleapis.com/auth/script.deployments
  */
-async function deployAppsScript({ accessToken, title, files }) {
+async function deployAppsScript({ accessToken, title, files, previous }) {
   assertSafeManifest(files);
   const scriptFiles = toScriptFiles(files);
 
@@ -128,30 +128,55 @@ async function deployAppsScript({ accessToken, title, files }) {
       + `${scriptFiles.length} file(s) map cleanly onto the Apps Script layout.`);
   }
 
-  // 1. Create the project.
-  const project = await api(accessToken, 'POST', '/projects', { title });
-  const scriptId = project.scriptId;
+  // 1. Create the project, or reuse the one a revision replaces so the
+  //    launch URL people already have keeps working.
+  const scriptId = previous?.scriptId
+    || (await api(accessToken, 'POST', '/projects', { title })).scriptId;
 
   // 2. Push the bundle.
   await api(accessToken, 'PUT', `/projects/${scriptId}/content`, { files: scriptFiles });
 
   // 3. Cut an immutable version.
   const version = await api(accessToken, 'POST', `/projects/${scriptId}/versions`, {
-    description: `Published from Claude via Colgate App Foundry on ${new Date().toISOString()}`,
+    description: `Published via Colgate App Foundry on ${new Date().toISOString()}`,
   });
 
-  // 4. Deploy that version as a web app.
-  const deployment = await api(accessToken, 'POST', `/projects/${scriptId}/deployments`, {
+  // 4. Point the existing web app deployment at it, or create one.
+  const config = {
     versionNumber: version.versionNumber,
     manifestFileName: 'appsscript',
     description: 'Colgate App Foundry',
-  });
+  };
+  const existing = previous && await findDeployment(accessToken, scriptId, previous.launchUrl);
+  const deployment = existing
+    ? await api(accessToken, 'PUT', `/projects/${scriptId}/deployments/${existing.deploymentId}`,
+      { deploymentConfig: { scriptId, ...config } })
+    : await api(accessToken, 'POST', `/projects/${scriptId}/deployments`, config);
 
-  const webApp = (deployment.entryPoints || []).find((e) => e.entryPointType === 'WEB_APP');
-  const launchUrl = webApp?.webApp?.url
+  const launchUrl = webAppUrl(deployment)
     || `https://script.google.com/a/macros/colgate.edu/s/${deployment.deploymentId}/exec`;
 
-  return { scriptId, deploymentId: deployment.deploymentId, versionNumber: version.versionNumber, launchUrl };
+  return {
+    scriptId, deploymentId: deployment.deploymentId, versionNumber: version.versionNumber,
+    launchUrl, updated: Boolean(existing),
+  };
+}
+
+const webAppUrl = (d) =>
+  (d.entryPoints || []).find((e) => e.entryPointType === 'WEB_APP')?.webApp?.url || '';
+
+/**
+ * The deployment behind a previously published launch URL. Falls back to the
+ * one this server created, by description. The HEAD deployment (no version)
+ * is the editor's test URL and is never reused.
+ */
+async function findDeployment(accessToken, scriptId, launchUrl) {
+  const { deployments = [] } = await api(accessToken, 'GET', `/projects/${scriptId}/deployments`);
+  const versioned = deployments.filter((d) => d.deploymentConfig?.versionNumber);
+  return versioned.find((d) => launchUrl && webAppUrl(d) === launchUrl)
+    || versioned.find((d) => launchUrl && launchUrl.includes(`/s/${d.deploymentId}/`))
+    || versioned.find((d) => d.deploymentConfig?.description === 'Colgate App Foundry')
+    || null;
 }
 
 /**
@@ -183,4 +208,98 @@ function buildPowerAppsBundle({ title, files }) {
   };
 }
 
-module.exports = { deployAppsScript, buildPowerAppsBundle, toScriptFiles, assertSafeManifest };
+/** Apps Script's file list back into our filename map (inverse of toScriptFiles). */
+function fromScriptFiles(scriptFiles = []) {
+  const out = {};
+  for (const f of scriptFiles) {
+    if (f.type === 'JSON' && f.name === 'appsscript') out['appsscript.json'] = f.source;
+    else if (f.type === 'SERVER_JS') out[`${f.name}.gs`] = f.source;
+    else if (f.type === 'HTML') out[`${f.name}.html`] = f.source;
+  }
+  return out;
+}
+
+/**
+ * Deploy a project someone built directly in Apps Script, as a web app the
+ * Foundry can show: colgate.edu only, running as whoever opens it. Any other
+ * webapp settings in its manifest are replaced; the owner confirms that in the
+ * gallery before this runs. Pass the launch URL of the web app deployment it
+ * already has, if any, so that deployment is updated and the URL people
+ * already have keeps working.
+ */
+async function deployExistingProject({ accessToken, scriptId, launchUrl = '' }) {
+  const { files: current = [] } = await api(accessToken, 'GET', `/projects/${scriptId}/content`);
+  const files = fromScriptFiles(current);
+  if (!files['appsscript.json']) throw new Error('The project has no appsscript.json manifest.');
+  if (!Object.keys(files).some((n) => n.endsWith('.gs'))) {
+    throw new Error('The project has no server code, so there is nothing to serve.');
+  }
+  if (!/function\s+doGet\s*\(/.test(Object.entries(files).filter(([n]) => n.endsWith('.gs')).map(([, v]) => v).join('\n'))) {
+    throw new Error('The project has no doGet() function, so it cannot run as a web app. '
+      + 'Add one that returns HtmlService output, then deploy again.');
+  }
+  let manifest;
+  try { manifest = JSON.parse(files['appsscript.json']); }
+  catch { throw new Error('The project\'s appsscript.json is not valid JSON.'); }
+  manifest.webapp = { access: 'DOMAIN', executeAs: 'USER_ACCESSING' };
+  files['appsscript.json'] = JSON.stringify(manifest, null, 2);
+  return deployAppsScript({
+    accessToken, title: '', files, previous: { scriptId, launchUrl },
+  });
+}
+
+/**
+ * Let a hand-written web app be shown inside the Foundry. Apps Script refuses
+ * framing unless doGet's output opts in, so rename the owner's doGet and add a
+ * wrapper file that calls it and sets ALLOWALL. Their own code is otherwise
+ * untouched, and ContentService output (which cannot be framed) passes
+ * through unchanged. Publishes the editor's current code as a new version of
+ * the existing deployment, so the URL is unchanged; the owner confirms that.
+ */
+const WRAPPED_DOGET = 'foundryOriginalDoGet_';
+const EMBED_FILE = 'FoundryEmbed';
+const EMBED_SOURCE = `/**
+ * Added by the Colgate App Foundry so this app can be shown inside the
+ * Foundry gallery. Your doGet was renamed to ${WRAPPED_DOGET}; edit that one.
+ * Removing this file (and renaming it back) stops inline viewing.
+ */
+function doGet(e) {
+  var out = ${WRAPPED_DOGET}(e);
+  if (out && typeof out.setXFrameOptionsMode === 'function') {
+    out.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  }
+  return out;
+}
+`;
+
+async function enableEmbedding({ accessToken, scriptId, launchUrl }) {
+  const { files: current = [] } = await api(accessToken, 'GET', `/projects/${scriptId}/content`);
+  if (!current.some((f) => f.name === EMBED_FILE)) {
+    const DOGET = /function\s+doGet\s*\(/;
+    const holders = current.filter((f) => f.type === 'SERVER_JS' && DOGET.test(f.source || ''));
+    if (holders.length !== 1) {
+      throw new Error(holders.length
+        ? 'More than one file defines doGet(); fix that in the editor first.'
+        : 'The project has no doGet() function.');
+    }
+    holders[0].source = holders[0].source.replace(DOGET, `function ${WRAPPED_DOGET}(`);
+    current.push({ name: EMBED_FILE, type: 'SERVER_JS', source: EMBED_SOURCE });
+  }
+  // Only offered for a ready deployment, so these are the settings it already
+  // runs with; the editor's manifest may simply not record them.
+  const manifestFile = current.find((f) => f.type === 'JSON' && f.name === 'appsscript');
+  if (!manifestFile) throw new Error('The project has no appsscript.json manifest.');
+  let manifest;
+  try { manifest = JSON.parse(manifestFile.source); }
+  catch { throw new Error('The project\'s appsscript.json is not valid JSON.'); }
+  manifest.webapp = { access: 'DOMAIN', executeAs: 'USER_ACCESSING' };
+  manifestFile.source = JSON.stringify(manifest, null, 2);
+  return deployAppsScript({
+    accessToken, title: '', files: fromScriptFiles(current), previous: { scriptId, launchUrl },
+  });
+}
+
+module.exports = {
+  deployAppsScript, deployExistingProject, enableEmbedding, buildPowerAppsBundle, toScriptFiles, fromScriptFiles,
+  assertSafeManifest,
+};

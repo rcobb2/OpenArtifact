@@ -18,7 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const PORTS = { dex: 4911, gallery: 4912, mcp: 4913 };
+const PORTS = { dex: 4911, gallery: 4912, mcp: 4913, google: 4914 };
 const GALLERY_TOKEN = 'internal-test-token';
 const AUDIENCE = 'claude-foundry';
 const ISSUER = `http://localhost:${PORTS.dex}/dex`;
@@ -84,6 +84,102 @@ async function waitFor(url, tries = 60) {
 }
 
 // --------------------------------------------------------------- MCP call
+// ------------------------------------------------------------ fake Google
+// Token, Drive and Apps Script endpoints, enough for discovery and deploy.
+// Each access token is "at-<refresh token>", so a handler can tell who called.
+const SCRIPT_URL = (id) => `https://script.google.com/a/macros/colgate.edu/s/${id}/exec`;
+const webApp = (v, id, access, executeAs) => ({
+  deploymentId: id, deploymentConfig: { versionNumber: v, description: 'mine' },
+  entryPoints: [{ entryPointType: 'WEB_APP', webApp: { url: SCRIPT_URL(id), entryPointConfig: { access, executeAs } } }],
+});
+const HEAD = { deploymentId: 'HEAD', deploymentConfig: {}, entryPoints: [] };
+const file = (id, name, ownedByMe, canEdit, owner = 'erin@colgate.edu') => ({
+  id, name, ownedByMe, capabilities: { canEdit }, modifiedTime: '2026-12-01T00:00:00Z',
+  owners: [{ emailAddress: owner, displayName: owner.split('@')[0] }],
+});
+const PROJ = {
+  readyMine: 'p1ReadyMine_aaaaaaaaaaaaaaaa', sharedReady: 'p2SharedReady_aaaaaaaaaaaaaa',
+  draft: 'p3Draft_aaaaaaaaaaaaaaaaaaaaa', theirsAsOwner: 'p4TheirsAsOwner_aaaaaaaaaaaa',
+  mineAsOwner: 'p5MineAsOwner_aaaaaaaaaaaaaa', hidden: 'p6Hidden_aaaaaaaaaaaaaaaaaaaa',
+  plain: 'p7Plain_aaaaaaaaaaaaaaaaaaaaa',
+};
+const DRIVE_FILES = [
+  file(PROJ.readyMine, 'Ready app', true, true),
+  file(PROJ.sharedReady, 'Shared tool', false, false, 'frank@colgate.edu'),
+  file(PROJ.draft, 'Draft', true, true),
+  file(PROJ.theirsAsOwner, 'Runs as owner', false, false, 'frank@colgate.edu'),
+  file(PROJ.mineAsOwner, 'Mine runs as me', true, true),
+  file(PROJ.hidden, 'Locked', false, false, 'frank@colgate.edu'),
+  file(PROJ.plain, 'Plain web app', true, true),
+];
+const DEPLOYMENTS = {
+  [PROJ.readyMine]: [HEAD, webApp(1, 'd1old', 'DOMAIN', 'USER_ACCESSING'), webApp(2, 'd1', 'DOMAIN', 'USER_ACCESSING')],
+  [PROJ.sharedReady]: [HEAD, webApp(3, 'd2', 'DOMAIN', 'USER_ACCESSING')],
+  [PROJ.draft]: [HEAD],
+  [PROJ.theirsAsOwner]: [webApp(1, 'd4', 'DOMAIN', 'USER_DEPLOYING')],
+  [PROJ.mineAsOwner]: [webApp(1, 'd5', 'DOMAIN', 'USER_DEPLOYING')],
+  [PROJ.plain]: [HEAD, webApp(4, 'd7', 'DOMAIN', 'USER_ACCESSING')],
+};
+const googleCalls = [];
+
+function startFakeGoogle() {
+  return new Promise((resolve) => {
+    const s = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = Buffer.concat(chunks).toString();
+      const send = (status, o) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+      const url = new URL(req.url, 'http://x');
+      googleCalls.push({ method: req.method, path: url.pathname, search: url.search, body });
+      if (url.pathname === '/token') {
+        const rt = new URLSearchParams(body).get('refresh_token');
+        return send(200, { access_token: `at-${rt}`, expires_in: 3600 });
+      }
+      if (url.pathname === '/drive/files') return send(200, { files: DRIVE_FILES });
+      const m = url.pathname.match(/^\/script\/projects\/([^/]+)(\/.*)?$/);
+      if (!m) return send(404, { error: { message: 'no route' } });
+      const [, id, rest = ''] = m;
+      if (rest === '/deployments' && req.method === 'GET') {
+        if (!DEPLOYMENTS[id]) return send(403, { error: { message: 'The caller does not have permission' } });
+        return send(200, { deployments: DEPLOYMENTS[id] });
+      }
+      if (rest === '/content' && req.method === 'GET') {
+        return send(200, { files: [
+          { name: 'appsscript', type: 'JSON', source: '{"timeZone":"America/New_York","runtimeVersion":"V8"}' },
+          { name: 'Code', type: 'SERVER_JS', source: id === PROJ.readyMine
+            ? 'function doGet() { return HtmlService.createHtmlOutput("hi")\n'
+              + '  .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL); }'
+            : 'function doGet() { return HtmlService.createHtmlOutput("hi"); }' },
+        ] });
+      }
+      if (rest === '/content' && req.method === 'PUT') return send(200, {});
+      if (rest === '/versions' && req.method === 'POST') return send(200, { versionNumber: 7 });
+      if (rest === '/deployments' && req.method === 'POST') {
+        return send(200, webApp(7, 'dNew', 'DOMAIN', 'USER_ACCESSING'));
+      }
+      const dm = rest.match(/^\/deployments\/([^/]+)$/);
+      if (dm && req.method === 'PUT') return send(200, webApp(7, dm[1], 'DOMAIN', 'USER_ACCESSING'));
+      return send(404, { error: { message: 'no route' } });
+    });
+    s.listen(PORTS.google, () => resolve(s));
+  });
+}
+
+/** Store a Google link for a user, as the callback would, with these scopes. */
+function seedLink(dir, key, email, scope) {
+  process.env.TOKEN_ENCRYPTION_KEY = key;
+  const { _encrypt } = require('./tokens.js');
+  const store = path.join(dir, 'google-tokens.json');
+  const data = fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, 'utf8')) : {};
+  data[email] = { refresh_token: _encrypt(`rt-${email}`), scope, linked_at: new Date().toISOString() };
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(store, JSON.stringify(data));
+}
+
+const asBrowser = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.mcp}${p}`, {
+  ...opts, headers: { 'X-Forwarded-Email': email, ...(opts.headers || {}) },
+});
+
 let rpcId = 0;
 async function mcp(token, method, params) {
   const resp = await fetch(`http://localhost:${PORTS.mcp}/mcp`, {
@@ -105,6 +201,15 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-test-'));
   const repo = path.resolve(__dirname, '..');
   const dex = await startFakeDex();
+  const google = await startFakeGoogle();
+  const tokenKey = crypto.randomBytes(32).toString('hex');
+  const G = 'https://www.googleapis.com/auth/';
+  const VIEWER = `openid email ${G}drive.metadata.readonly ${G}script.projects.readonly ${G}script.deployments.readonly`;
+  const CREATOR = `openid email ${G}drive.metadata.readonly ${G}script.projects ${G}script.deployments`;
+  seedLink(path.join(tmp, 'mcp'), tokenKey, 'dana@colgate.edu', VIEWER);
+  seedLink(path.join(tmp, 'mcp'), tokenKey, 'erin@colgate.edu', CREATOR);
+  // Linked before discovery existed: can publish, cannot list Drive.
+  seedLink(path.join(tmp, 'mcp'), tokenKey, 'olga@colgate.edu', `openid email ${G}script.projects ${G}script.deployments`);
 
   const gallery = startProc('gallery', path.join(repo, 'server.js'), {
     PORT: String(PORTS.gallery), DATA_DIR: path.join(tmp, 'gallery'),
@@ -120,12 +225,17 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     DEX_ISSUER: ISSUER,
     MCP_CLIENT_ID: AUDIENCE,
     ALLOWED_EMAIL_DOMAIN: 'colgate.edu',
-    TOKEN_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    TOKEN_ENCRYPTION_KEY: tokenKey,
     TOKEN_DATA_DIR: path.join(tmp, 'mcp'),
+    GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
+    GOOGLE_TOKEN_URL: `http://localhost:${PORTS.google}/token`,
+    GOOGLE_DRIVE_API: `http://localhost:${PORTS.google}/drive`,
+    GOOGLE_SCRIPT_API: `http://localhost:${PORTS.google}/script`,
+    APPS_SCRIPT_LIVE: '1',
   }, __dirname);
 
   const cleanup = () => {
-    gallery.kill(); mcpProc.kill(); dex.close();
+    gallery.kill(); mcpProc.kill(); dex.close(); google.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   };
 
@@ -269,6 +379,17 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
 
     console.log('\nrevision via `replaces`');
     {
+      const bob = mintToken({ email: 'bob@colgate.edu', sub: 'u2' });
+      const rb = await toolCall(bob, 'publish_to_colgate_foundry', {
+        title: 'Hijack', runtime: 'static-preview', replaces: staticId,
+        files: { 'index.html': '<html><body>mine now</body></html>' },
+      });
+      check('cannot replace someone else\'s app',
+        rb.body.result?.isError === true && /not one of your apps/.test(textOf(rb)), textOf(rb));
+      const rows = JSON.parse(textOf(await toolCall(good, 'list_my_foundry_apps', {})) || '[]');
+      check('their card survives', rows.some((x) => x.id === staticId));
+    }
+    {
       const r = await toolCall(good, 'publish_to_colgate_foundry', {
         title: 'Credit Calculator', runtime: 'static-preview', replaces: staticId,
         files: { 'index.html': '<html><title>Credit Calculator v2</title><body>v2</body></html>' },
@@ -277,6 +398,98 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('creates a new card', !!out.gallery_id && out.gallery_id !== staticId);
       const rows = JSON.parse(textOf(await toolCall(good, 'list_my_foundry_apps', {})) || '[]');
       check('old card is gone, not duplicated', rows.length === 2, JSON.stringify(rows.map((x) => x.title)));
+    }
+
+    console.log('\ndiscovery: Apps Script projects from Google');
+    {
+      const r = await asBrowser('bob@colgate.edu', '/google/projects');
+      const b = await r.json();
+      check('unlinked user is asked to connect, as a viewer',
+        b.needs === 'link' && b.link_url === '/link/google?tier=viewer', JSON.stringify(b));
+    }
+    {
+      const b = await (await asBrowser('olga@colgate.edu', '/google/projects')).json();
+      check('publisher linked before discovery is asked to re-link, keeping creator access',
+        b.needs === 'link' && b.link_url === '/link/google?tier=creator', JSON.stringify(b));
+    }
+    {
+      const r = await fetch(`http://localhost:${PORTS.mcp}/google/projects`);
+      check('no verified identity -> 401', r.status === 401);
+    }
+    let erinList;
+    {
+      const b = await (await asBrowser('erin@colgate.edu', '/google/projects')).json();
+      erinList = b.projects || [];
+      const by = Object.fromEntries(erinList.map((p) => [p.id, p]));
+      check('creator can publish', b.can_publish === true);
+      check('own ready app uses its newest versioned web app',
+        by[PROJ.readyMine]?.status === 'ready' && by[PROJ.readyMine].launchUrl === SCRIPT_URL('d1')
+        && by[PROJ.readyMine].version === 2, JSON.stringify(by[PROJ.readyMine]));
+      check('deployed code that allows framing is embeddable', by[PROJ.readyMine]?.embeddable === true);
+      check('deployed code without it is not', by[PROJ.sharedReady]?.embeddable === false);
+      check('embedding is checked against the deployed version, not HEAD',
+        googleCalls.some((c) => c.path.endsWith(`${PROJ.readyMine}/content`) && c.search === '?versionNumber=2'));
+      check('app shared with them is listed with its owner',
+        by[PROJ.sharedReady]?.status === 'ready' && by[PROJ.sharedReady].ownedByMe === false
+        && by[PROJ.sharedReady].owner.email === 'frank@colgate.edu');
+      check('project with only the HEAD test deployment is not-deployed',
+        by[PROJ.draft]?.status === 'not-deployed' && !by[PROJ.draft].launchUrl);
+      check('someone else\'s run-as-owner app is hidden', !by[PROJ.theirsAsOwner]);
+      check('own run-as-owner app is shown for review, with a reason',
+        by[PROJ.mineAsOwner]?.status === 'review' && /Runs as its owner/.test(by[PROJ.mineAsOwner].reason || ''));
+      check('project whose deployments are unreadable is still listed',
+        by[PROJ.hidden]?.status === 'unknown');
+    }
+    {
+      const b = await (await asBrowser('dana@colgate.edu', '/google/projects')).json();
+      check('viewer can list but not publish', Array.isArray(b.projects) && b.projects.length > 0 && b.can_publish === false);
+      const r = await asBrowser('dana@colgate.edu', `/google/projects/${PROJ.draft}/deploy`, { method: 'POST' });
+      const body = await r.json();
+      check('viewer deploy is refused with the creator link',
+        r.status === 403 && body.link_url === '/link/google?tier=creator', JSON.stringify(body));
+    }
+    {
+      const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.draft}/deploy`,
+        { method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site' } });
+      check('cross-site deploy is refused', r.status === 403);
+    }
+    {
+      const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.sharedReady}/deploy`, { method: 'POST' });
+      check('cannot deploy a project they cannot edit', r.status === 404);
+    }
+    {
+      googleCalls.length = 0;
+      const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.draft}/deploy`, { method: 'POST' });
+      const body = await r.json();
+      check('owner deploys a draft as a web app', r.status === 200 && body.launch_url === SCRIPT_URL('dNew') && body.version === 7,
+        JSON.stringify(body));
+      const put = googleCalls.find((c) => c.method === 'PUT' && c.path.endsWith('/content'));
+      const manifest = put && JSON.parse(JSON.parse(put.body).files.find((f) => f.name === 'appsscript').source);
+      check('deploy sets colgate.edu-only, run-as-viewer, keeping the rest of the manifest',
+        manifest?.webapp?.access === 'DOMAIN' && manifest.webapp.executeAs === 'USER_ACCESSING'
+        && manifest.timeZone === 'America/New_York', JSON.stringify(manifest));
+    }
+
+    console.log('\ndiscovery: showing a hand-written app inline');
+    {
+      const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.draft}/embed`, { method: 'POST' });
+      check('embed refuses a project with no web app yet', r.status === 400);
+    }
+    {
+      googleCalls.length = 0;
+      const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.plain}/embed`, { method: 'POST' });
+      const body = await r.json();
+      check('owner enables inline viewing', r.status === 200 && body.updated === true, JSON.stringify(body));
+      const put = googleCalls.find((c) => c.method === 'PUT' && c.path.endsWith('/content'));
+      const files = put ? JSON.parse(put.body).files : [];
+      const code = files.find((f) => f.name === 'Code')?.source || '';
+      const wrap = files.find((f) => f.name === 'FoundryEmbed')?.source || '';
+      check('their doGet is renamed, not rewritten',
+        /function foundryOriginalDoGet_\(/.test(code) && !/function doGet\(/.test(code), code);
+      check('a wrapper doGet sets ALLOWALL', /function doGet\(e\)/.test(wrap) && /ALLOWALL/.test(wrap));
+      check('the existing deployment is updated, so the URL is unchanged',
+        googleCalls.some((c) => c.method === 'PUT' && c.path.endsWith('/deployments/d7'))
+        && !googleCalls.some((c) => c.method === 'POST' && c.path.endsWith('/deployments')));
     }
 
     console.log('\nvalidation');

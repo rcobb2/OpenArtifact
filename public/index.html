@@ -131,7 +131,23 @@
   .chip:hover { border-color: var(--accent); color: var(--accent); }
 
   /* grid */
-  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+  #grid, #gGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+  /* Apps Script projects discovered from the viewer's own Google account. */
+  #gSection { margin-top: 28px; }
+  #gSection h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+  #gSection .g-sub { margin: 0 0 14px; font-size: 12px; color: var(--muted); }
+  #gSection h2 button { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: var(--radius); font-size: 11px; padding: 1px 7px; }
+  #gBanner:empty { display: none; }
+  #gBanner {
+    display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 14px; font-size: 13px;
+    border: 1px dashed var(--border); border-radius: var(--radius); background: var(--panel);
+  }
+  #gBanner .btn { margin-left: auto; }
+  .card-meta .gsrc { color: var(--accent); }
+  .launch-panel .g-status { font-size: 12px; color: var(--muted); text-align: center; padding: 0 18px; }
+  .launch-panel .g-status.warn { color: var(--danger); }
+  .launch-panel .btn { font-size: 12px; }
+  .modal-side.discovered .edit-only { display: none; }
   .card {
     background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
     overflow: hidden; cursor: pointer; transition: border-color .1s, opacity .15s;
@@ -144,6 +160,10 @@
     width: 1024px; height: 768px; border: 0; transform-origin: 0 0; pointer-events: none; background: #fff;
   }
   .preview .shield { position: absolute; inset: 0; }
+  .preview .launch-btn.overlay {
+    position: absolute; right: 8px; bottom: 8px; padding: 4px 10px; font-size: 12px; border-radius: 2px;
+    background: var(--accent); color: #0d0d0d; text-decoration: none; font-weight: 600;
+  }
   .card-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 5px; }
   .card-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card-meta { color: var(--muted); font-size: 11px; display: flex; gap: 8px; flex-wrap: wrap; }
@@ -216,8 +236,15 @@
     background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
     flex: 1; display: flex; overflow: hidden; min-height: 0;
   }
-  .modal-view { flex: 1; min-width: 0; background: #fff; }
-  .modal-view iframe { width: 100%; height: 100%; border: 0; }
+  .modal-view { flex: 1; min-width: 0; background: #fff; display: flex; flex-direction: column; }
+  .modal-view iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
+  /* Shown above a deployed app running live from its vendor runtime. */
+  .runtime-bar {
+    display: none; align-items: center; gap: 10px; padding: 7px 12px; font-size: 12px;
+    background: var(--panel); color: var(--muted); border-bottom: 1px solid var(--border);
+  }
+  .runtime-bar.on { display: flex; }
+  .runtime-bar a { margin-left: auto; color: var(--accent); white-space: nowrap; text-decoration: none; }
   .modal-side {
     width: 300px; flex: none; border-left: 1px solid var(--border);
     padding: 16px; display: flex; flex-direction: column; gap: 11px; overflow-y: auto;
@@ -354,6 +381,13 @@
     <div id="tagBar"></div>
     <div id="grid"></div>
     <div id="empty"><h2>Nothing here</h2>Drop an .html file, paste some HTML, or drag artifacts into this folder.</div>
+
+    <section id="gSection" hidden>
+      <h2>Your Apps Script projects <button id="gRefresh" title="Check Google again">↻ Refresh</button></h2>
+      <p class="g-sub">Projects you own or that are shared with you in Google. Share a project in Google to put it in someone's gallery.</p>
+      <div id="gBanner"></div>
+      <div id="gGrid"></div>
+    </section>
   </main>
 </div>
 
@@ -361,34 +395,40 @@
 
 <div id="modal">
   <div class="modal-card">
-    <div class="modal-view"><iframe id="modalFrame" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"></iframe></div>
-    <div class="modal-side">
-      <div>
+    <div class="modal-view">
+      <div class="runtime-bar" id="mRuntimeBar">
+        <span id="mRuntimeText"></span>
+        <a id="mRuntimeOpen" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a>
+      </div>
+      <iframe id="modalFrame" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"></iframe>
+    </div>
+    <div class="modal-side" id="mSide">
+      <div class="edit-only">
         <label>Title</label>
         <input id="mTitle">
       </div>
-      <div>
+      <div class="edit-only">
         <label>Folder</label>
         <select id="mFolder"></select>
       </div>
-      <div>
+      <div class="edit-only">
         <label>Tags <span style="opacity:.6">(comma-separated)</span></label>
         <input id="mTags" placeholder="dashboard, claude, wip">
       </div>
-      <div>
+      <div class="edit-only">
         <label>Notes</label>
         <textarea id="mNotes" placeholder="What is this? Where did it come from?"></textarea>
       </div>
       <div class="meta" id="mMeta"></div>
       <div class="spacer"></div>
       <div class="row">
-        <button class="btn primary" id="mSave">Save</button>
+        <button class="btn primary edit-only" id="mSave">Save</button>
         <button class="btn" id="mFullscreen">⛶ Full screen</button>
-        <button class="btn" id="mDownload">⬇ Download</button>
-        <button class="btn" id="mShare">⎗ Share</button>
+        <button class="btn edit-only" id="mDownload">⬇ Download</button>
+        <button class="btn edit-only" id="mShare">⎗ Share</button>
       </div>
       <div class="row">
-        <button class="btn danger" id="mDelete">Delete</button>
+        <button class="btn danger edit-only" id="mDelete">Delete</button>
         <button class="btn" id="mClose">Close</button>
       </div>
     </div>
@@ -734,6 +774,7 @@ async function refresh() {
   renderTags(tags);
   renderGrid(items);
   renderViewTitle();
+  renderGoogle();
 }
 
 function renderViewTitle() {
@@ -768,12 +809,35 @@ const RUNTIME_LABEL = { 'apps-script': 'APPS SCRIPT', 'power-apps': 'POWER APPS'
 const RUNTIME_GLYPH = { 'apps-script': '🅖', 'power-apps': '🅜' };
 
 /**
- * A deployed app's code runs on Google's or Microsoft's runtime, not here —
- * there is nothing local to preview, and we hold only metadata plus a launch
- * link. Show a launch panel instead of the sandboxed iframe.
+ * Stored HTML runs in an opaque-origin sandbox. A deployed app instead runs
+ * live from its vendor runtime, which needs its own origin and cookies to see
+ * the viewer's Google or Microsoft sign-in, and popups for first-run consent.
+ * launch_url is already restricted to LAUNCH_URL_HOSTS by the server.
+ */
+const STORED_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock';
+const LIVE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups '
+  + 'allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation';
+
+const RUNTIME_NAME = { 'apps-script': 'Google Apps Script', 'power-apps': 'Power Apps' };
+const isLiveApp = (a) => a.runtime && a.runtime !== 'static-preview';
+const viewUrl = (a) => (isLiveApp(a) ? a.launch_url : '/raw/' + a.id);
+
+
+/**
+ * Stored HTML previews from /raw in the opaque sandbox. A deployed app's code
+ * runs on Google's or Microsoft's runtime, so its thumbnail is the live app,
+ * loaded as the viewer, with a Launch button over it. Until it has a launch
+ * URL there is nothing to show but its status.
  */
 function topOfCard(a) {
-  if (!a.runtime || a.runtime === 'static-preview') {
+  if (isLiveApp(a) && a.launch_url) {
+    return `<div class="preview">
+        <iframe loading="lazy" sandbox="${LIVE_SANDBOX}" src="${esc(a.launch_url)}" title="${esc(a.title)}"></iframe>
+        <div class="shield"></div>
+        <a class="launch-btn overlay" href="${esc(a.launch_url)}" target="_blank" rel="noopener noreferrer">Launch ↗</a>
+      </div>`;
+  }
+  if (!isLiveApp(a)) {
     return `<div class="preview">
         <iframe loading="lazy" sandbox="allow-scripts" src="/raw/${a.id}" title="${esc(a.title)}"></iframe>
         <div class="shield"></div>
@@ -854,7 +918,25 @@ function buildFolderSelect(selectedId) {
 
 function openModal(a) {
   state.current = a;
-  $('#modalFrame').src = '/raw/' + a.id;
+  $('#mSide').classList.remove('discovered');
+  const frame = $('#modalFrame');
+  const live = isLiveApp(a);
+  // sandbox only takes effect on the next navigation, so set it before src.
+  frame.setAttribute('sandbox', live ? LIVE_SANDBOX : STORED_SANDBOX);
+  $('#mRuntimeBar').classList.toggle('on', live);
+  if (live && a.launch_url) {
+    $('#mRuntimeText').textContent = `Running live on ${RUNTIME_NAME[a.runtime] || a.runtime}, as ${a.run_as || 'you'}. `
+      + 'Blank or asking you to sign in? Your browser blocks that inside other sites.';
+    $('#mRuntimeOpen').href = a.launch_url;
+    $('#mRuntimeOpen').style.display = '';
+    frame.src = a.launch_url;
+  } else if (live) {
+    $('#mRuntimeText').textContent = a.deploy_status === 'failed' ? 'Deploy failed.' : 'Awaiting deployment.';
+    $('#mRuntimeOpen').style.display = 'none';
+    frame.src = 'about:blank';
+  } else {
+    frame.src = '/raw/' + a.id;
+  }
   $('#mTitle').value = a.title;
   $('#mTags').value = a.tags.join(', ');
   $('#mNotes').value = a.notes;
@@ -865,7 +947,10 @@ function openModal(a) {
     (a.source ? `<br>Source: ${esc(a.source)}` : '');
   $('#modal').classList.add('on');
 }
-function closeModal() { $('#modal').classList.remove('on'); $('#modalFrame').src = 'about:blank'; state.current = null; }
+function closeModal() {
+  $('#modal').classList.remove('on'); $('#modalFrame').src = 'about:blank'; state.current = null;
+  $('#mSide').classList.remove('discovered');
+}
 $('#mClose').onclick = closeModal;
 $('#modal').addEventListener('click', (e) => { if (e.target === $('#modal')) closeModal(); });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
@@ -880,7 +965,10 @@ $('#mSave').onclick = async () => {
     toast('Saved'); closeModal(); refresh();
   } catch (e) { toast(e.message, true); }
 };
-$('#mFullscreen').onclick = () => { if (state.current) open('/raw/' + state.current.id, '_blank'); };
+$('#mFullscreen').onclick = () => {
+  const url = state.current && viewUrl(state.current);
+  if (url) open(url, '_blank', 'noopener');
+};
 $('#mDownload').onclick = () => { if (state.current) location.href = '/raw/' + state.current.id + '?download=1'; };
 $('#mShare').onclick = () => {
   if (!state.current) return;
@@ -912,6 +1000,7 @@ async function loadMe() {
   $('#mineBtn').hidden = false;
   $('#mineBtn').textContent = '\u25CE My apps';
   state.folder = '';   // a discovery gallery opens on everything, not on Unsorted
+  loadGoogle();
   if (!state.me.is_admin) {
     $('#gitBtn').hidden = true;
     $('#driveBtn').hidden = true;
@@ -927,6 +1016,167 @@ $('#mineBtn').onclick = () => {
 };
 
 loadMe().then(refresh);
+
+// ------------------------------------------------- Apps Script discovery
+/**
+ * The viewer's own Apps Script projects, as Google sees them: owned, or
+ * shared with them. publisher-mcp asks Google with the viewer's token, so
+ * sharing a project in Google is what puts it here. Projects already published
+ * through the Foundry are skipped; they have a card above.
+ */
+state.google = { data: null, error: '' };
+
+async function loadGoogle(fresh = false) {
+  try {
+    state.google.data = await api('/google/projects' + (fresh ? '?refresh=1' : ''));
+    state.google.error = '';
+  } catch (e) {
+    state.google.error = e.message;
+  }
+  renderGoogle();
+}
+$('#gRefresh').onclick = () => loadGoogle(true);
+
+const G_STATUS = {
+  'not-deployed': 'Not published as a web app yet.',
+  'owner-only': 'Only you can open this deployment.',
+  unknown: 'Google did not share this project\u2019s deployments with you.',
+};
+
+function renderGoogle() {
+  const section = $('#gSection');
+  const showHere = state.me.multi_user && (state.folder === '' || state.mine || state.q);
+  section.hidden = !showHere;
+  if (!showHere) return;
+  const banner = $('#gBanner');
+  const grid = $('#gGrid');
+  banner.innerHTML = '';
+  grid.innerHTML = '';
+  const d = state.google.data;
+  if (state.google.error) {
+    banner.textContent = 'Could not load your Apps Script projects: ' + state.google.error;
+    return;
+  }
+  if (!d) { banner.textContent = 'Checking Google\u2026'; return; }
+  if (d.needs === 'link') {
+    banner.innerHTML = `<span>${d.linked
+      ? 'Allow the Foundry to see your Apps Script projects. It reads names and sharing only, never file contents.'
+      : 'Connect Google to see the Apps Script projects you own or that are shared with you.'}</span>
+      <a class="btn primary" href="${esc(d.link_url)}">Connect Google</a>`;
+    return;
+  }
+  const q = (state.q || '').toLowerCase();
+  const list = d.projects.filter((p) => !p.gallery_id
+    && (!state.mine || p.ownedByMe)
+    && (!q || p.name.toLowerCase().includes(q) || p.owner.email.includes(q)));
+  if (!list.length) {
+    banner.textContent = d.projects.length
+      ? 'Nothing else here; every project you can see is already in the gallery above.'
+      : 'No Apps Script projects yet. Ones you create or that are shared with you will appear here.';
+    return;
+  }
+  for (const p of list) grid.appendChild(projectCard(p, d.can_publish));
+}
+
+function projectCard(p, canPublish) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const live = p.launchUrl && p.status !== 'not-deployed';
+  // Inline only when the deployed code allows framing; otherwise Google
+  // refuses and the frame shows an error, so open it in a tab instead.
+  const inline = live && p.status !== 'review' && p.embeddable === true;
+  let top;
+  if (inline) {
+    top = topOfCard({ runtime: 'apps-script', launch_url: p.launchUrl, title: p.name, id: p.id });
+  } else if (live && p.status !== 'review') {
+    top = `<div class="launch-panel">
+        <div class="glyph">${RUNTIME_GLYPH['apps-script']}</div>
+        <a class="launch-btn" href="${esc(p.launchUrl)}" target="_blank" rel="noopener noreferrer">Launch ↗</a>
+        <div class="g-status">Opens in a new tab: its code doesn\u2019t allow showing it here.</div>
+        ${p.canEdit ? `<button class="btn" data-act="embed">Show it in the Foundry</button>` : ''}
+      </div>`;
+  } else {
+    const msg = p.status === 'review' ? p.reason : (G_STATUS[p.status] || '');
+    const action = p.status === 'not-deployed' && p.canEdit
+      ? `<button class="btn primary" data-act="deploy">Publish as web app</button>`
+      : p.status === 'not-deployed'
+        ? `<span class="g-status">Ask ${esc(p.owner.name || p.owner.email)} to publish it.</span>`
+        : '';
+    top = `<div class="launch-panel">
+        <div class="glyph">${RUNTIME_GLYPH['apps-script']}</div>
+        <div class="g-status ${p.status === 'review' ? 'warn' : ''}">${esc(msg)}</div>
+        ${action}
+        <a class="launch-note" href="${esc(p.editUrl)}" target="_blank" rel="noopener noreferrer" data-act="edit">Open in editor ↗</a>
+      </div>`;
+  }
+  card.innerHTML = `${top}
+    <div class="card-body">
+      <div class="card-title" title="${esc(p.name)}">${esc(p.name)}</div>
+      <div class="card-meta">
+        <span class="runtime-badge apps-script">APPS SCRIPT</span>
+        <span class="gsrc">${p.ownedByMe ? 'Yours' : 'Shared with you'}</span>
+        ${p.ownedByMe ? '' : `<span class="owner">${esc(p.owner.name || p.owner.email)}</span>`}
+        <span>${fmtDate(p.modifiedTime)}</span>
+      </div>
+    </div>`;
+  card.querySelectorAll('[data-act], .launch-btn').forEach((el) => el.addEventListener('click', (e) => e.stopPropagation()));
+  const deployBtn = card.querySelector('[data-act="deploy"]');
+  if (deployBtn) deployBtn.onclick = (e) => { e.stopPropagation(); deployProject(p, canPublish, deployBtn, 'deploy'); };
+  const embedBtn = card.querySelector('[data-act="embed"]');
+  if (embedBtn) embedBtn.onclick = (e) => { e.stopPropagation(); deployProject(p, canPublish, embedBtn, 'embed'); };
+  if (inline) card.onclick = () => openProject(p);
+  else if (live && p.status !== 'review') card.onclick = () => window.open(p.launchUrl, '_blank', 'noopener');
+  return card;
+}
+
+const PROJECT_ACTIONS = {
+  deploy: {
+    label: 'Publish as web app',
+    confirm: (p) => `Publish \u201c${p.name}\u201d as a web app?\n\n`
+      + 'It will open to colgate.edu accounts only and run as whoever opens it, so each person '
+      + 'only reaches the files and calendars Google already lets them reach. Any other web app '
+      + 'settings in its manifest are replaced.',
+  },
+  embed: {
+    label: 'Show it in the Foundry',
+    confirm: (p) => `Let \u201c${p.name}\u201d show inside the Foundry?\n\n`
+      + 'Your doGet() is renamed to foundryOriginalDoGet_ and a small FoundryEmbed file wraps it '
+      + 'to allow framing. Your other code is untouched.\n\n'
+      + 'This publishes the code currently in the editor as a new version, at the same URL. '
+      + 'If you have unfinished edits there, finish them first.',
+  },
+};
+
+async function deployProject(p, canPublish, btn, action) {
+  if (!canPublish) { location.href = '/link/google?tier=creator'; return; }
+  if (!confirm(PROJECT_ACTIONS[action].confirm(p))) return;
+  btn.disabled = true; btn.textContent = 'Publishing\u2026';
+  try {
+    const r = await fetch(`/google/projects/${encodeURIComponent(p.id)}/${action}`, { method: 'POST' });
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 403 && body.link_url) { location.href = body.link_url; return; }
+    if (!r.ok) throw new Error(body.error || 'HTTP ' + r.status);
+    toast(`Published version ${body.version}`);
+    loadGoogle(true);
+  } catch (e) {
+    toast(e.message, true);
+    btn.disabled = false; btn.textContent = PROJECT_ACTIONS[action].label;
+  }
+}
+
+/** The detail view for a discovered project: the live app, read-only metadata. */
+function openProject(p) {
+  openModal({
+    runtime: 'apps-script', launch_url: p.launchUrl, title: p.name, tags: [], notes: '', id: p.id,
+    run_as: p.executeAs === 'USER_DEPLOYING' ? (p.owner.name || p.owner.email) : 'you',
+  });
+  $('#mSide').classList.add('discovered');
+  $('#mMeta').innerHTML =
+    `<b>${esc(p.name)}</b><br>`
+    + `${p.ownedByMe ? 'Yours' : 'Shared with you by ' + esc(p.owner.name || p.owner.email)}<br>`
+    + `Updated ${fmtDate(p.modifiedTime)} \u00b7 version ${esc(String(p.version || ''))}<br>`
+    + (p.canEdit ? `<a href="${esc(p.editUrl)}" target="_blank" rel="noopener noreferrer">Open in editor \u2197</a>` : '');
+}
 
 // --------------------------------------------------------------- google drive
 const drive = { loaded: false, tokenClient: null, token: null, clientId: '', apiKey: '' };

@@ -26,7 +26,7 @@ const DEMO = /^(1|true|yes)$/i.test(process.env.FOUNDRY_DEMO || '');
 
 const DATA_DIR = process.env.TOKEN_DATA_DIR || '/data';
 const STORE_PATH = path.join(DATA_DIR, 'google-tokens.json');
-const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const TOKEN_URL = process.env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token';
 
 function encryptionKey() {
   const hex = process.env.TOKEN_ENCRYPTION_KEY || '';
@@ -68,6 +68,12 @@ const accessCache = new Map(); // email -> { token, expiresAt }
 const tokenStore = {
   isLinked(email) {
     return !!readStore()[email.toLowerCase()];
+  },
+
+  /** The scopes this user granted, or [] when not linked. */
+  grantedScopes(email) {
+    const entry = readStore()[email.toLowerCase()];
+    return entry ? String(entry.scope || '').split(/\s+/).filter(Boolean) : [];
   },
 
   /** Demo-only: mark an account linked without talking to Google. */
