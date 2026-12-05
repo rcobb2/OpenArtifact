@@ -742,7 +742,7 @@ async function chooseSlug(gallery, project, requested) {
  *   POST /studio/api/projects/:id/turns  { prompt } -> streamed reply (SSE)
  *   POST /studio/api/projects/:id/save   { version } -> gallery card
  */
-function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, apps, drive }) {
+function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, apps, drive, googleBrowser = null }) {
   const agentMode = Boolean(AGENT_URL);
   const configured = Boolean(MODEL && (agentMode || MODEL_URL));
 
@@ -844,7 +844,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
     }
 
     // Writes come only from the Studio page itself.
-    if (req.method === 'POST' && req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') {
+    if ((req.method === 'POST' || req.method === 'PATCH') && req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') {
       return json(res, 403, { error: 'Cross-site request refused' });
     }
 
@@ -879,7 +879,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
       return res.end(fs.readFileSync(path.join(attachDir(pr.id), a.file)));
     }
 
-    const m = p.match(/^\/studio\/api\/projects\/([a-f0-9]{16})(\/turns|\/save|\/publish)?$/);
+    const m = p.match(/^\/studio\/api\/projects\/([a-f0-9]{16})(\/turns|\/save|\/publish|\/name)?$/);
     if (!m) return json(res, 404, { error: 'Not found' });
     const project = load(m[1]);
     // Someone else's id looks exactly like a missing one.
@@ -889,10 +889,37 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
       return json(res, 200, {
         ...summary(project), messages: project.messages, app: project.app || null, drive_file: project.drive_file || null,
         slug: project.slug || null, app_origin: gallery.appOrigin || null,
+        // The address the published card answers on, until the next publish.
+        live_slug: project.gallery_id ? (project.live_slug ?? project.slug ?? null) : null,
+        google: googleBrowser,
         connectors: { docs: Boolean(google?.hasDocs(email)), connect_docs_url: google?.connectDocsUrl(email, `/studio#${project.id}`) },
         versions: project.versions.map((v) => shown(v, project)),
         datasets: datasetSummary(project),
       });
+    }
+
+    // The app's name and short address, edited at the top of the page.
+    if (m[2] === '/name' && req.method === 'GET') {
+      const chosen = await chooseSlug(gallery, project, url.searchParams.get('slug') || '');
+      return json(res, 200, { slug: chosen.slug || null, problem: chosen.problem || null });
+    }
+    if (!m[2] && req.method === 'PATCH') {
+      const body = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8') || '{}');
+      if (body.title !== undefined) {
+        const title = String(body.title).replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!title) return json(res, 400, { error: 'Give the app a title.', field: 'title' });
+        project.title = title;
+      }
+      if (body.slug !== undefined) {
+        const chosen = await chooseSlug(gallery, project, body.slug);
+        if (chosen.problem) return json(res, 409, { error: chosen.problem, field: 'slug' });
+        // The live card keeps its address until the next publish.
+        if (project.gallery_id && project.live_slug === undefined) project.live_slug = project.slug ?? null;
+        project.slug = chosen.slug;
+      }
+      project.updated_at = new Date().toISOString();
+      save(project);
+      return json(res, 200, { title: project.title, slug: project.slug || null });
     }
 
     if (m[2] === '/turns' && req.method === 'POST') {
@@ -995,7 +1022,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         deployStatus: 'none', tags: ['studio'],
       });
       project.gallery_id = card.id;
-      project.slug = chosen.slug;
+      project.slug = project.live_slug = chosen.slug;
       if (file) project.drive_file = { id: file.id, link: file.webViewLink };
       project.updated_at = new Date().toISOString();
       save(project);
@@ -1039,7 +1066,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         aclFile: (project.app ? project.app.bound_to : result.boundTo) || result.scriptId,
       });
       project.gallery_id = card.id;
-      project.slug = chosen.slug;
+      project.slug = project.live_slug = chosen.slug;
       project.app = {
         script_id: result.scriptId, launch_url: result.launchUrl, version: v.n,
         script_version: result.versionNumber,

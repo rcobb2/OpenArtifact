@@ -34,6 +34,21 @@
   .brand small { color: var(--muted); font-weight: 400; font-size: 11px; }
   header .crumb { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   header .spacer { flex: 1; }
+  header { position: relative; }
+  /* The app's name and address, centered: what you type here is its URL. */
+  .ident { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 1px; max-width: 46vw; }
+  .ident input { border: 1px solid transparent; border-radius: var(--radius); background: transparent; outline: 0; padding: 0 4px; text-align: center; }
+  .ident input:hover { border-color: var(--border); }
+  .ident input:focus { border-color: var(--accent); background: var(--panel); }
+  .ident .t { font-weight: 700; font-size: 14px; max-width: 46vw; }
+  .ident .addr { display: flex; align-items: baseline; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .ident .addr input { color: var(--accent); font-size: 12px; text-align: center; padding: 0; box-sizing: content-box; }
+  .ident .addr input::placeholder { color: var(--muted); }
+  .ident .st { margin-left: 8px; font-size: 11px; }
+  .ident .st.ok { color: var(--ok); }
+  .ident .st.bad { color: var(--danger); }
+  .ident .st.note { color: var(--warn); }
+  @media (max-width: 900px) { .ident { position: static; transform: none; } header .crumb { display: none; } }
   .btn {
     border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
     border-radius: var(--radius); padding: 6px 12px; font-size: 13px; text-decoration: none;
@@ -124,12 +139,24 @@
   .msg .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: 2px; border: 1px solid var(--border); cursor: zoom-in; }
   .chat .composer textarea { min-height: 52px; font-size: 13px; }
 
-  .stage { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--panel); }
+  .stage { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--panel); position: relative; }
+  .pubmenu { position: absolute; top: 44px; right: 12px; z-index: 10; width: 400px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 12px 32px rgba(0,0,0,.45); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .pubmenu[hidden] { display: none; }
+  .pm-head { font-size: 12px; color: var(--muted); }
+  .pm-head b { color: var(--accent); font-weight: 600; }
+  .pm-why { font-size: 12px; color: var(--dim); line-height: 1.5; }
+  .pm-why .btn { margin-top: 6px; font-size: 12px; padding: 3px 9px; }
+  .opt { text-align: left; border: 1px solid var(--border); background: var(--panel); border-radius: var(--radius); padding: 9px 11px; display: block; width: 100%; }
+  .opt:hover:not(:disabled) { border-color: var(--accent); }
+  .opt.rec { border-color: rgba(250,178,131,.55); }
+  .opt .ot { font-weight: 600; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 8px; }
+  .opt .od { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+  .opt .badge { font-size: 10px; font-weight: 600; color: #0d0d0d; background: var(--accent); border-radius: 2px; padding: 0 6px; letter-spacing: .3px; text-transform: uppercase; }
+  .opt .badge[hidden] { display: none; }
   .toolbar {
     height: 46px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px;
     border-bottom: 1px solid var(--border); background: var(--bg);
   }
-  .toolbar .title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .seg button { border: 0; background: var(--panel); padding: 4px 10px; font-size: 12px; color: var(--muted); }
   .seg button.on { background: var(--panel-2); color: var(--accent); }
@@ -168,6 +195,13 @@
 <header>
   <a class="brand" href="/studio"><span class="mark">✦</span>Studio <small>app foundry</small></a>
   <span class="crumb" id="crumb"></span>
+  <div class="ident" id="ident" hidden>
+    <input class="t" id="titleInput" spellcheck="false" maxlength="120" aria-label="App title" title="The app's title, shown on its card in the gallery">
+    <div class="addr" id="addr" title="The app's web address. Type a short name: letters, digits and dashes.">
+      <span id="addrPrefix"></span><input id="slugInput" spellcheck="false" maxlength="40" placeholder="name-your-app" aria-label="Short address"><span id="addrSuffix"></span>
+      <span class="st" id="slugState"></span>
+    </div>
+  </div>
   <span class="spacer"></span>
   <a class="btn ghost" href="/">← Gallery</a>
 </header>
@@ -212,7 +246,6 @@
   </div>
   <div class="stage">
     <div class="toolbar">
-      <span class="title" id="title"></span>
       <select id="versionSel" title="Version"></select>
       <div class="seg" id="viewSeg"><button data-v="preview" class="on">Preview</button><button data-v="code">Code</button></div>
       <div class="seg" id="deviceSeg"><button data-d="desktop" class="on" title="Desktop">🖥</button><button data-d="phone" title="Phone">📱</button></div>
@@ -220,8 +253,20 @@
       <span class="spacer" style="flex:1"></span>
       <button class="btn ghost" id="reloadBtn" title="Reload the preview">⟳</button>
       <button class="btn ghost" id="wideBtn" title="Hide the chat">⛶</button>
-      <button class="btn" id="saveBtn" disabled title="Save this version, with a snapshot of its data, to the gallery">Save snapshot</button>
-      <button class="btn primary" id="publishBtn" disabled title="Publish as a Google Apps Script app that reads its data live, as each viewer">Publish as Google app</button>
+      <button class="btn" id="shareBtn" disabled title="Publish first, then share it through Google">Share</button>
+      <button class="btn primary" id="publishBtn" disabled aria-haspopup="true">Publish \u25be</button>
+    </div>
+    <div class="pubmenu" id="pubMenu" hidden>
+      <div class="pm-head" id="pmHead"></div>
+      <div class="pm-why" id="pmWhy"></div>
+      <button class="opt" data-kind="app">
+        <div class="ot"><span id="optAppLabel">Live Google app</span> <span class="badge" hidden>Recommended</span></div>
+        <div class="od">Runs on Google Apps Script. Reads its sheets live, so it stays current when they change, and each person sees only what the sheet\u2019s sharing allows. Anything that saves or updates data has to be one of these.</div>
+      </button>
+      <button class="opt" data-kind="snapshot">
+        <div class="ot"><span id="optSnapLabel">Snapshot in your Drive</span> <span class="badge" hidden>Recommended</span></div>
+        <div class="od">An HTML file saved to your Drive, frozen as it is now. Right for pages whose content only changes when you change it here.</div>
+      </button>
     </div>
     <div class="checkbar" id="checkbar"><ul id="checkList"></ul><button class="btn" id="fixBtn">Fix it</button></div>
     <div class="databar" id="databar"></div>
@@ -275,6 +320,7 @@ async function showHome() {
   $('#home').hidden = false;
   $('#work').classList.remove('on');
   $('#crumb').textContent = '';
+  $('#ident').hidden = true;
   const d = await api('/studio/api/projects');
   S.configured = d.configured;
   $('#notice').innerHTML = d.configured ? '' :
@@ -316,8 +362,11 @@ async function openProject(id) {
   renderConnectors(p.connectors);
   $('#home').hidden = true;
   $('#work').classList.add('on');
-  $('#crumb').textContent = '/ ' + p.title;
-  $('#title').textContent = p.title;
+  $('#ident').hidden = false;
+  S.slugTouched = Boolean(p.slug);
+  renderIdent();
+  closeMenu();
+  preloadGoogleShare();
   $('#msgs').innerHTML = '';
   // Pair each assistant reply with the version it produced, in order.
   let vi = 0;
@@ -379,16 +428,14 @@ function selectVersion(v) {
   S.version = v;
   if (v) $('#versionSel').value = String(v.n);
   const app = S.project.app;
-  $('#saveBtn').hidden = Boolean(app);
-  $('#saveBtn').disabled = !v || !v.check?.ok || S.busy;
-  $('#saveBtn').textContent = S.project.gallery_id ? 'Update snapshot' : 'Save snapshot';
   $('#publishBtn').disabled = !v || !v.check?.ok || S.busy;
-  $('#publishBtn').textContent = app ? 'Update Google app' : 'Publish as Google app';
+  $('#publishBtn').textContent = (S.project.gallery_id ? 'Update' : 'Publish') + ' \u25be';
+  renderShare();
   $('#livebar').classList.toggle('on', Boolean(app));
   $('#livebar').innerHTML = app
     ? `Live as a Google app (version ${app.version}${app.bound_to ? ', inside its sheet: sharing the sheet shares the app' : ''}). `
-      + (shortUrl(S.project.slug)
-        ? `<a href="${esc(shortUrl(S.project.slug))}" target="_blank" rel="noopener">${esc(shortUrl(S.project.slug).replace(/^https?:\/\//, ''))} \u2197</a>`
+      + (shortUrl(S.project.live_slug)
+        ? `<a href="${esc(shortUrl(S.project.live_slug))}" target="_blank" rel="noopener">${esc(shortUrl(S.project.live_slug).replace(/^https?:\/\//, ''))} \u2197</a>`
         : `<a href="${esc(app.launch_url)}" target="_blank" rel="noopener">Open \u2197</a>`)
       + (app.version !== v?.n ? ' \u00b7 This preview is a newer version than what\u2019s live.' : '')
     : '';
@@ -405,7 +452,7 @@ function selectVersion(v) {
   } else if (src.length) {
     parts.push('Built with data from ' + src.map((x) => link(x, x.name)).join(', ') + '.');
   }
-  if (parts.length) parts.push('Saving to the gallery puts a copy of that data there.');
+  if (parts.length && !S.project.app) parts.push('A snapshot carries a copy of that data; a Google app reads it live.');
   $('#databar').classList.toggle('on', parts.length > 0);
   $('#databar').innerHTML = parts.join(' ');
   renderCanvas();
@@ -471,7 +518,6 @@ function setBusy(on) {
   S.busy = on;
   $('#turnBtn').disabled = on;
   $('#fixBtn').disabled = on;
-  $('#saveBtn').disabled = on || !S.version || !S.version.check?.ok;
   $('#publishBtn').disabled = on || !S.version || !S.version.check?.ok;
   $('#turnHint').textContent = on ? 'Working…' : 'Enter to send';
 }
@@ -581,7 +627,7 @@ function showTool(activity, acts, t) {
 function addVersion(bubble, v) {
   if (S.project.versions.some((x) => x.n === v.n)) return;
   S.project.versions.push(v);
-  if (v.title) { S.project.title = v.title; $('#title').textContent = v.title; $('#crumb').textContent = '/ ' + v.title; }
+  if (v.title) { S.project.title = v.title; renderIdent(); }
   attachVersion(bubble, v);
   renderVersions();
   selectVersion(v);
@@ -596,8 +642,7 @@ function finishTurn(bubble, status, data) {
   }
   if (data.title) {
     S.project.title = data.title;
-    $('#title').textContent = data.title;
-    $('#crumb').textContent = '/ ' + data.title;
+    renderIdent();
   }
   if (data.datasets) S.project.datasets = data.datasets;
   if (data.version) {
@@ -607,54 +652,238 @@ function finishTurn(bubble, status, data) {
   }
 }
 
-$('#saveBtn').onclick = async () => {
+// ------------------------------------------------------- name and address
+/**
+ * The title and short name sit centered at the top, so it's plain that the
+ * name becomes the app's address (<name>.foundry.colgate.edu). Until someone
+ * types a name, it follows the title.
+ */
+const guessSlug = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
+const shortUrl = (slug) => (slug && S.project.app_origin ? S.project.app_origin.replace('{name}', slug) : '');
+const fit = (el) => { el.style.width = Math.max(4, (el.value || el.placeholder).length + (el.id === 'slugInput' ? 0 : 1)) + 'ch'; };
+
+function renderIdent() {
+  const p = S.project;
+  const ti = $('#titleInput');
+  if (document.activeElement !== ti) { ti.value = p.title; fit(ti); }
+  const origin = p.app_origin;
+  $('#addr').hidden = !origin;
+  if (!origin) return;
+  const [pre, post] = origin.split('{name}');
+  $('#addrPrefix').textContent = pre.replace(/^https:\/\//, '');
+  $('#addrSuffix').textContent = post;
+  const si = $('#slugInput');
+  if (document.activeElement !== si) {
+    si.value = S.slugTouched ? (p.slug || '') : guessSlug(p.title);
+    fit(si);
+    checkSlug();
+  }
+}
+
+let slugTimer = 0, slugSeq = 0;
+/** Ask whether the name in the box is free; shows the answer next to it. */
+function checkSlug() {
+  clearTimeout(slugTimer);
+  const slug = $('#slugInput').value;
+  const st = $('#slugState');
+  if (!slug) { st.className = 'st bad'; st.textContent = 'Name your app'; S.slugOk = false; return; }
+  st.className = 'st'; st.textContent = '\u2026';
+  const seq = ++slugSeq;
+  slugTimer = setTimeout(async () => {
+    let r;
+    try { r = await api(`/studio/api/projects/${S.project.id}/name?slug=${encodeURIComponent(slug)}`); }
+    catch { r = { problem: null }; }
+    if (seq !== slugSeq) return;
+    S.slugOk = !r.problem;
+    const live = S.project.live_slug;
+    if (r.problem) { st.className = 'st bad'; st.textContent = '\u2715 ' + r.problem; }
+    else if (live && live !== slug) { st.className = 'st note'; st.textContent = `Moves from ${live} when you update`; }
+    else if (live === slug) { st.className = 'st ok'; st.textContent = '\u2713 live'; }
+    else { st.className = 'st ok'; st.textContent = '\u2713 available'; }
+  }, 300);
+}
+
+async function patchProject(body) {
+  return api(`/studio/api/projects/${S.project.id}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+}
+
+$('#slugInput').addEventListener('input', (e) => {
+  const el = e.target;
+  // Type freely; spaces and capitals become a valid name as you go.
+  el.value = el.value.toLowerCase().replace(/[\s_]+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/-{2,}/g, '-').slice(0, 40);
+  S.slugTouched = true;
+  fit(el); checkSlug();
+});
+$('#slugInput').addEventListener('change', async (e) => {
+  const slug = e.target.value.replace(/^-+|-+$/g, '');
+  e.target.value = slug; fit(e.target);
+  if (!slug || slug === S.project.slug) return checkSlug();
+  try { S.project.slug = (await patchProject({ slug })).slug; }
+  catch { /* the state line already says why */ }
+  checkSlug();
+});
+$('#titleInput').addEventListener('input', (e) => {
+  fit(e.target);
+  if (!S.slugTouched && S.project.app_origin) { $('#slugInput').value = guessSlug(e.target.value); fit($('#slugInput')); checkSlug(); }
+});
+$('#titleInput').addEventListener('change', async (e) => {
+  const title = e.target.value.trim();
+  if (!title) { e.target.value = S.project.title; return fit(e.target); }
+  try {
+    S.project.title = (await patchProject({ title })).title;
+    if (!S.slugTouched && S.project.app_origin && $('#slugInput').value) $('#slugInput').dispatchEvent(new Event('change'));
+  } catch (err) { toast(esc(err.message), true); }
+});
+for (const id of ['#titleInput', '#slugInput']) {
+  $(id).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+    if (e.key === 'Escape') { renderIdent(); e.target.blur(); }
+  });
+}
+
+/** The name to publish under; null (and the box focused) when there isn't a good one. */
+function chosenSlug() {
+  if (!S.project.app_origin) return S.project.slug || '';
+  const slug = $('#slugInput').value.replace(/^-+|-+$/g, '');
+  if (!slug || S.slugOk === false) {
+    $('#slugInput').focus();
+    toast(slug ? 'Pick another name for the app first: ' + esc($('#slugState').textContent.replace(/^\u2715 /, '')) : 'Name your app first. The name becomes its web address.', true);
+    return null;
+  }
+  return slug;
+}
+
+/** POST a save/publish under the chosen name; a taken name sends you back to the box. */
+async function postNamed(path, body) {
+  const slug = chosenSlug();
+  if (slug === null) return null;
+  try { return await post(path, { ...body, slug }); }
+  catch (err) {
+    if (err.data?.field !== 'slug') throw err;
+    S.slugOk = false;
+    $('#slugState').className = 'st bad'; $('#slugState').textContent = '\u2715 ' + err.message;
+    $('#slugInput').focus();
+    toast(esc(err.message), true);
+    return null;
+  }
+}
+
+function published(r) {
+  S.project.gallery_id = r.gallery_id;
+  S.project.slug = S.project.live_slug = r.slug;
+  S.slugTouched = Boolean(r.slug);
+  renderIdent();
+}
+
+// --------------------------------------------------------------- publish menu
+/**
+ * One Publish button that helps choose: a live Google app (Apps Script) when
+ * the app shows data from a sheet or should save anything, a snapshot (an
+ * HTML file in Drive) when its content only changes when you change it here.
+ */
+function advice() {
+  const p = S.project, v = S.version;
+  const sets = p.datasets || [];
+  const src = v?.sources || [];
+  const q = (x) => `\u201c${esc(x)}\u201d`;
+  if (p.app) {
+    return { rec: 'app', why: 'This is already live as a Google app. Updating replaces it with this version, at the same address.' };
+  }
+  if (sets.length) {
+    const when = new Date(Math.min(...sets.map((d) => Date.parse(d.fetched_at)))).toLocaleString();
+    return { rec: 'app', why: `It shows data from ${sets.map((d) => q(d.source)).join(', ')}. As a Google app it reads that live, so it stays current when the sheet changes. A snapshot would freeze the data as of ${esc(when)}, and anyone who can open the snapshot sees all of it.` };
+  }
+  if (src.length) {
+    return { rec: 'app', fix: true, why: `Its data from ${src.map((x) => q(x.name)).join(', ')} was copied into the page while it was built, so it won\u2019t update when the file changes. To keep it current, have the data read live, then publish as a Google app.` };
+  }
+  if (/localStorage|indexedDB/.test(v?.html || '')) {
+    return { rec: 'snapshot', why: 'It saves entries only in each person\u2019s own browser; nobody else sees them. If entries should be collected in one place, ask for them to go to a Google Sheet; that will need a Google app.' };
+  }
+  return { rec: 'snapshot', why: 'It doesn\u2019t use data from your files, so a snapshot is all it needs. Choose a Google app if it should read a sheet live or save anything.' };
+}
+
+function openMenu() {
   if (!S.version) return;
-  $('#saveBtn').disabled = true;
+  const a = advice();
+  const slug = $('#slugInput').value;
+  $('#pmHead').innerHTML = S.project.app_origin
+    ? (slug ? `At <b>${esc(shortUrl(slug).replace(/^https?:\/\//, ''))}</b> \u00b7 change the name at the top` : 'Name your app at the top first; the name becomes its address.')
+    : '';
+  $('#pmWhy').innerHTML = a.why
+    + (a.fix ? '<br><button class="btn" id="pmFix">Make the data live</button>' : '');
+  if (a.fix) $('#pmFix').onclick = () => { closeMenu(); runTurn('Read the data this app uses live: attach the sheets you used with attach_sheet_data and load them with foundry.data(), so it can be published as a Google app that stays current.'); };
+  const live = S.project.app, snap = S.project.gallery_id && !live;
+  $('#optAppLabel').textContent = live ? 'Update the live Google app' : 'Live Google app';
+  $('#optSnapLabel').textContent = snap ? 'Update the snapshot in your Drive' : 'Snapshot in your Drive';
+  for (const b of document.querySelectorAll('.opt')) {
+    const rec = b.dataset.kind === a.rec;
+    b.classList.toggle('rec', rec);
+    b.querySelector('.badge').hidden = !rec;
+    // A live app stays a live app; going back to a snapshot isn't offered.
+    b.disabled = b.dataset.kind === 'snapshot' && Boolean(live);
+    b.title = b.disabled ? 'This build is already a live Google app.' : '';
+  }
+  // Recommended option first.
+  const menu = $('#pubMenu'), recEl = menu.querySelector(`.opt[data-kind="${a.rec}"]`);
+  menu.insertBefore(recEl, menu.querySelector('.opt'));
+  menu.hidden = false;
+}
+function closeMenu() { $('#pubMenu').hidden = true; }
+
+$('#publishBtn').onclick = (e) => { e.stopPropagation(); $('#pubMenu').hidden ? openMenu() : closeMenu(); };
+document.addEventListener('click', (e) => { if (!$('#pubMenu').hidden && !e.target.closest('#pubMenu')) closeMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+for (const b of document.querySelectorAll('.opt')) {
+  b.onclick = () => { closeMenu(); (b.dataset.kind === 'app' ? publishApp : saveSnapshot)(); };
+}
+
+async function saveSnapshot() {
+  if (!S.version) return;
+  $('#publishBtn').disabled = true;
   try {
     const body = { version: S.version.n, title: S.project.title };
     let r;
-    try { r = await withSlug(`/studio/api/projects/${S.project.id}/save`, body); }
+    try { r = await postNamed(`/studio/api/projects/${S.project.id}/save`, body); }
     catch (err) {
       if (!err.data?.needs_confirm) throw err;
       const names = err.data.sources.map((x) => x.name).join(', ');
-      if (!confirm(`This version was built with data from: ${names}.\n\nSaving puts a copy of that data in the gallery, `
-        + 'where others can see it, whatever the files\u2019 own sharing is. Save anyway?')) return;
-      r = await withSlug(`/studio/api/projects/${S.project.id}/save`, { ...body, confirm_data: true });
+      if (!confirm(`This version was built with data from: ${names}.\n\nA snapshot carries a copy of that data, and whoever you share the snapshot with sees all of it, `
+        + 'whatever the files\u2019 own sharing is. Save anyway?')) return;
+      r = await postNamed(`/studio/api/projects/${S.project.id}/save`, { ...body, confirm_data: true });
     }
     if (!r) return;
-    S.project.slug = r.slug;
     if (r.drive_file) S.project.drive_file = r.drive_file;
-    S.project.gallery_id = r.gallery_id;
-    $('#saveBtn').textContent = 'Update in gallery';
+    published(r);
     const where = shortUrl(r.slug) || `/share/${r.gallery_id}`;
-    toast(`Saved version ${r.version} to your Drive and the gallery. <a href="${esc(where)}" target="_blank" rel="noopener">Open \u2197</a>`
-      + (r.drive_file?.link ? ` \u00b7 <a href="${esc(r.drive_file.link)}" target="_blank" rel="noopener">Share in Google \u2197</a>` : ''));
+    toast(`Saved version ${r.version} to your Drive and the gallery: <a href="${esc(where)}" target="_blank" rel="noopener">${esc(where.replace(/^https?:\/\//, ''))} \u2197</a>. Use <b>Share</b> to choose who can see it.`);
   } catch (err) {
     toast(esc(err.message) + (err.data?.link_url ? ` <a href="${esc(err.data.link_url)}">Allow it \u2192</a>` : '')
       + (err.data?.errors ? '<br>' + err.data.errors.map(esc).join('<br>') : ''), true);
   } finally {
-    $('#saveBtn').disabled = !S.version?.check?.ok;
+    selectVersion(S.version);
   }
-};
+}
 
-$('#publishBtn').onclick = async () => {
+async function publishApp() {
   if (!S.version) return;
   const sets = S.project.datasets || [];
   const update = Boolean(S.project.app);
   if (!confirm((update ? 'Update the live Google app to this version?\n\n' : 'Publish this as a Google app?\n\n')
     + 'It runs on Google Apps Script as whoever opens it, restricted to colgate.edu.'
     + (sets.length ? ` It reads ${sets.map((d) => `\u201c${d.source}\u201d`).join(', ')} live, so each person sees only what the sheet\u2019s own Google sharing allows. No copy of the data goes into the gallery.` : '')
+    + (S.project.gallery_id && !update ? '\n\nIt replaces the snapshot in the gallery.' : '')
     + '\n\nFirst-time viewers approve its Google permissions once.')) return;
   $('#publishBtn').disabled = true;
   $('#publishBtn').textContent = 'Publishing\u2026';
   try {
-    const r = await withSlug(`/studio/api/projects/${S.project.id}/publish`, { version: S.version.n });
+    const r = await postNamed(`/studio/api/projects/${S.project.id}/publish`, { version: S.version.n });
     if (!r) return;
     S.project.app = r;
-    S.project.gallery_id = r.gallery_id;
-    S.project.slug = r.slug;
+    published(r);
     const where = shortUrl(r.slug) || r.launch_url;
-    toast(`${r.updated ? 'Updated' : 'Published'}: version ${r.version} is live at <a href="${esc(where)}" target="_blank" rel="noopener">${esc(where.replace(/^https?:\/\//, ''))} \u2197</a>`);
+    toast(`${r.updated ? 'Updated' : 'Published'}: version ${r.version} is live at <a href="${esc(where)}" target="_blank" rel="noopener">${esc(where.replace(/^https?:\/\//, ''))} \u2197</a>. Use <b>Share</b> to choose who can open it.`);
   } catch (err) {
     if (err.data?.link_url) {
       toast(esc(err.message) + ` <a href="${esc(err.data.link_url)}">Allow it \u2192</a>`, true);
@@ -664,31 +893,104 @@ $('#publishBtn').onclick = async () => {
   } finally {
     selectVersion(S.version);
   }
-};
-
-/** Ask for the build's short address; '' means none, null means cancelled. */
-function askSlug(problem = '') {
-  const origin = S.project.app_origin;
-  if (!origin) return S.project.slug || '';
-  const guess = S.project.slug || S.project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-  const answer = prompt((problem ? problem + '\n\n' : '')
-    + `Short address for this app (letters, digits, dashes). Leave empty for none.\n${origin.replace('{name}', '\u2026')}`, guess);
-  return answer === null ? null : answer.trim().toLowerCase();
 }
-const shortUrl = (slug) => (slug && S.project.app_origin ? S.project.app_origin.replace('{name}', slug) : '');
 
-/** POST a save/publish, re-asking for the short name while it is taken or invalid. */
-async function withSlug(path, body) {
-  let slug = askSlug();
-  for (;;) {
-    if (slug === null) return null;
-    try { return await post(path, { ...body, slug }); }
-    catch (err) {
-      if (err.data?.field !== 'slug') throw err;
-      slug = askSlug(err.message);
+// ------------------------------------------------------- Google sharing
+/**
+ * Share opens Google's own sharing dialog for the file that decides who sees
+ * the app: the sheet a Google app lives in, the Apps Script project, or the
+ * snapshot's HTML file. Same flow as the gallery: a browser-side drive.file
+ * token, Google's picker (showing only that file) for files the Foundry
+ * didn't create, and the file in Drive as the fallback.
+ */
+const DRIVE_FILE = 'https://www.googleapis.com/auth/drive.file';
+const gshare = { ready: null, token: null, expires: 0 };
+const aclFile = () => S.project?.app ? (S.project.app.bound_to || S.project.app.script_id) : (S.project?.drive_file?.id || '');
+
+function renderShare() {
+  const id = aclFile();
+  const b = $('#shareBtn');
+  b.disabled = !id;
+  b.title = !id ? 'Publish first, then share it through Google'
+    : S.project.app?.bound_to ? 'Share the sheet this app lives in: whoever the sheet is shared with can open the app'
+    : S.project.app ? 'Choose who can open this Google app'
+    : 'Choose who can see this snapshot';
+  if (id) preloadGoogleShare();
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = src; el.async = true; el.onload = resolve; el.onerror = reject;
+    document.head.appendChild(el);
+  });
+}
+
+function preloadGoogleShare() {
+  if (!S.project?.google || gshare.ready || !aclFile()) return;
+  gshare.ready = Promise.all([
+    loadScript('https://accounts.google.com/gsi/client'),
+    loadScript('https://apis.google.com/js/api.js'),
+  ]).then(() => new Promise((resolve) => gapi.load('drive-share:picker', resolve)))
+    .then(() => true, () => false);
+}
+
+function googleToken(cfg) {
+  return new Promise((resolve, reject) => {
+    if (gshare.token && Date.now() < gshare.expires) return resolve(gshare.token);
+    google.accounts.oauth2.initTokenClient({
+      client_id: cfg.client_id, scope: DRIVE_FILE, prompt: '',
+      callback: (r) => {
+        if (r.error) return reject(new Error(r.error));
+        gshare.token = r.access_token;
+        gshare.expires = Date.now() + ((r.expires_in || 3600) - 60) * 1000;
+        resolve(r.access_token);
+      },
+      error_callback: (e) => reject(new Error(e?.type || 'popup closed')),
+    }).requestAccessToken();
+  });
+}
+
+function grantViaPicker(cfg, token, fileId) {
+  return new Promise((resolve, reject) => {
+    const view = new google.picker.DocsView().setFileIds(fileId).setMode(google.picker.DocsViewMode.LIST);
+    new google.picker.PickerBuilder()
+      .setAppId(cfg.app_id).setOAuthToken(token).setDeveloperKey(cfg.picker_key)
+      .setTitle('Select this file to let the Foundry open its sharing settings')
+      .addView(view)
+      .setCallback((d) => {
+        if (d.action === google.picker.Action.PICKED) resolve();
+        else if (d.action === google.picker.Action.CANCEL) reject(new Error('cancelled'));
+      })
+      .build().setVisible(true);
+  });
+}
+
+$('#shareBtn').onclick = async () => {
+  const cfg = S.project.google, fileId = aclFile();
+  if (!fileId) return;
+  const fallback = S.project.app && !S.project.app.bound_to
+    ? `https://script.google.com/home/projects/${encodeURIComponent(fileId)}/edit`
+    : 'https://drive.google.com/open?id=' + encodeURIComponent(fileId);
+  // The token popup has to open within the click, so only when Google's
+  // scripts are already loaded; otherwise open the file in Google.
+  if (!cfg || !window.google?.accounts?.oauth2 || !window.gapi?.drive?.share) return window.open(fallback, '_blank', 'noopener');
+  try {
+    const token = await googleToken(cfg);
+    const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${token}` } });
+    if (!r.ok) {
+      if (!cfg.picker_key || !cfg.app_id) throw new Error('picker not configured');
+      await grantViaPicker(cfg, token, fileId);
     }
+    const share = new gapi.drive.share.ShareClient();
+    share.setOAuthToken(token);
+    share.setItemIds([fileId]);
+    share.showSettingsDialog();
+  } catch (err) {
+    if (err.message !== 'cancelled') window.open(fallback, '_blank', 'noopener');
   }
-}
+};
 
 // ------------------------------------------------------------ attachments
 /**

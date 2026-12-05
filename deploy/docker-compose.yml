@@ -148,6 +148,9 @@ services:
       # Apps Script scopes.
       GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
       GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      # The Studio's Share button uses Google's sharing dialog (public values).
+      GOOGLE_PICKER_KEY: "${GOOGLE_PICKER_KEY:-}"
+      GOOGLE_APP_ID: "${GOOGLE_APP_ID:-}"
       TOKEN_ENCRYPTION_KEY: "${TOKEN_ENCRYPTION_KEY:?}"
       # "1" turns on real Apps Script deployment; otherwise publish stops
       # after validation with NOT_IMPLEMENTED. See publisher-mcp/README.md.

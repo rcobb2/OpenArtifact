@@ -1095,6 +1095,25 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         JSON.stringify(turn.filesSeen) === '[{"name":"mock.png","isData":true}]' && /mock\.png \(frame 1 of 6 from demo\.mov\)/.test(turn.prompt), turn.prompt);
     }
 
+    console.log('\nstudio: name and address');
+    {
+      const { id } = await (await asJson('ivy@colgate.edu', '/studio/api/projects', { prompt: 'Office hours' })).json();
+      const patch = (email, body) => fetch(`http://localhost:${PORTS.mcp}/studio/api/projects/${id}`, {
+        method: 'PATCH', headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const free = await (await asBrowser('ivy@colgate.edu', `/studio/api/projects/${id}/name?slug=office-hours-xyz`)).json();
+      check('a free name checks out', free.slug === 'office-hours-xyz' && free.problem === null, JSON.stringify(free));
+      const reserved = await (await asBrowser('ivy@colgate.edu', `/studio/api/projects/${id}/name?slug=admin`)).json();
+      check('a reserved name says why', /reserved/.test(reserved.problem || ''), JSON.stringify(reserved));
+      const r = await patch('ivy@colgate.edu', { title: '  Office   hours grid ', slug: 'Office-Hours-XYZ' });
+      const got = await r.json();
+      check('renaming saves the title and short name', r.status === 200 && got.title === 'Office hours grid' && got.slug === 'office-hours-xyz', JSON.stringify(got));
+      const proj = await (await asBrowser('ivy@colgate.edu', `/studio/api/projects/${id}`)).json();
+      check('the build remembers them', proj.title === 'Office hours grid' && proj.slug === 'office-hours-xyz' && proj.live_slug === null);
+      check('a bad name is refused', (await patch('ivy@colgate.edu', { slug: 'no spaces!' })).status === 409);
+      check('nobody else can rename it', (await patch('hank@colgate.edu', { title: 'Mine now' })).status === 404);
+    }
+
     console.log('\nlinking: Docs connector');
     {
       const r = await asBrowser('bob@colgate.edu', '/link/google?tier=viewer&connect=docs&return=%2Fstudio%23abc', { redirect: 'manual' });

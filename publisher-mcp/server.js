@@ -600,6 +600,12 @@ function studioGoogle() {
 const STUDIO_HTML = path.join(__dirname, 'studio.html');
 const handleStudio = createStudio({
   json, readBody,
+  // Public values for Google's sharing dialog in the Studio page.
+  googleBrowser: GOOGLE_CLIENT_ID ? {
+    client_id: GOOGLE_CLIENT_ID,
+    picker_key: process.env.GOOGLE_PICKER_KEY || '',
+    app_id: process.env.GOOGLE_APP_ID || '',
+  } : null,
   gallery: {
     publish: (card) => galleryPublish({ ...card, folder: 'Foundry/Studio' }),
     remove: galleryDelete,
