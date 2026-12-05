@@ -402,7 +402,7 @@
         <span id="mRuntimeText"></span>
         <a id="mRuntimeOpen" target="_blank" rel="noopener noreferrer">Open in new tab ↗</a>
       </div>
-      <iframe id="modalFrame" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"></iframe>
+      <iframe id="modalFrame" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads"></iframe>
     </div>
     <div class="modal-side" id="mSide">
       <div class="edit-only">
@@ -816,7 +816,7 @@ const RUNTIME_GLYPH = { 'apps-script': '🅖', 'power-apps': '🅜' };
  * the viewer's Google or Microsoft sign-in, and popups for first-run consent.
  * launch_url is already restricted to LAUNCH_URL_HOSTS by the server.
  */
-const STORED_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock';
+const STORED_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads';
 const LIVE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups '
   + 'allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation';
 

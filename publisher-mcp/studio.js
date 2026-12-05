@@ -53,7 +53,8 @@ Rules (these are checked; a file that breaks one cannot be saved):
 - No API keys, tokens or passwords, not even placeholders.
 - No analytics, tracking, or calls to outside services. No web fonts from outside hosts.
 - The frame has no access to the network's logins, cookies or storage. If the app needs data,
-  embed sample data in the file and say so.`;
+  embed sample data in the file and say so. Downloads (Blob URLs with <a download>), forms,
+  alerts and opening new tabs all work.`;
 
 // ------------------------------------------------------------------ storage
 const safeId = (id) => /^[a-f0-9]{16}$/.test(id);

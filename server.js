@@ -1020,7 +1020,7 @@ async function handle(req, res, ctx) {
     if (!fs.existsSync(file)) throw httpError(410, 'Artifact file missing on disk');
     const headers = {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock',
+      'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads',
       'Cache-Control': 'no-store',
     };
     if (url.searchParams.get('download') === '1') {
@@ -1124,7 +1124,7 @@ async function handle(req, res, ctx) {
     const frameSrc = live ? a.launch_url : `/raw/${a.id}`;
     const sandbox = live
       ? 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation'
-      : 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock';
+      : 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads';
     const primary = live
       ? (a.launch_url ? `<a class="btn" href="${escHtml(a.launch_url)}" target="_blank" rel="noopener noreferrer">Open in new tab &#8599;</a>` : '')
       : `<a class="btn" href="/raw/${a.id}?download=1">&#8659; Download</a>`;

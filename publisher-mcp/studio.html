@@ -324,7 +324,7 @@ function renderCanvas() {
   // Opaque-origin sandbox: the artifact runs scripts but cannot reach the
   // Foundry's cookies, storage or same-origin APIs.
   const f = document.createElement('iframe');
-  f.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox');
+  f.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads');
   f.title = 'Preview';
   f.srcdoc = v.html;
   c.innerHTML = '';
