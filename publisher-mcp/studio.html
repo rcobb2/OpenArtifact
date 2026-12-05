@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio — Colgate App Foundry</title>
+<style>
+  :root {
+    --maroon: #821019; --maroon-2: #a3141f; --ink: #1d1d1b; --muted: #6b6b66; --line: #e2e0d9;
+    --bg: #f7f7f5; --card: #fff; --soft: #f1efea; --ok: #2f7a4a; --bad: #a4161a;
+    --radius: 10px; --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 15px/1.5 var(--font); color: var(--ink); background: var(--bg); }
+  button { font: inherit; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  a { color: var(--maroon); }
+
+  header {
+    height: 52px; display: flex; align-items: center; gap: 14px; padding: 0 18px;
+    background: var(--card); border-bottom: 1px solid var(--line);
+  }
+  .brand { font-weight: 700; display: flex; align-items: center; gap: 8px; text-decoration: none; color: var(--ink); }
+  .brand .mark { width: 24px; height: 24px; border-radius: 6px; background: var(--maroon); color: #fff; display: grid; place-items: center; font-size: 13px; }
+  header .crumb { color: var(--muted); }
+  header .spacer { flex: 1; }
+  .btn {
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    border-radius: 8px; padding: 7px 13px; font-size: 14px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:hover:not(:disabled) { border-color: #c9c6bc; }
+  .btn.primary { background: var(--maroon); border-color: var(--maroon); color: #fff; }
+  .btn.primary:hover:not(:disabled) { background: var(--maroon-2); }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+
+  /* ---------------------------------------------------------------- home */
+  #home { max-width: 820px; margin: 0 auto; padding: 64px 22px 40px; }
+  #home h1 { font-size: 32px; margin: 0 0 6px; letter-spacing: -.01em; }
+  #home .lede { color: var(--muted); margin: 0 0 22px; }
+  .composer {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.04);
+  }
+  .composer textarea {
+    width: 100%; border: 0; outline: 0; resize: none; font: inherit; font-size: 16px; min-height: 84px; background: transparent;
+  }
+  .composer .row { display: flex; align-items: center; gap: 8px; }
+  .composer .hint { color: var(--muted); font-size: 12px; flex: 1; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 40px; }
+  .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 12px; font-size: 13px; color: var(--ink); }
+  .chip:hover { border-color: var(--maroon); color: var(--maroon); }
+  #home h2 { font-size: 14px; color: var(--muted); font-weight: 600; margin: 0 0 10px; }
+  .recent { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .recent a {
+    display: block; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    text-decoration: none; color: var(--ink);
+  }
+  .recent a:hover { border-color: var(--maroon); }
+  .recent .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recent .m { font-size: 12px; color: var(--muted); }
+  .notice { background: #fff6e5; border: 1px solid #f1d9a6; border-radius: var(--radius); padding: 10px 14px; margin-bottom: 18px; font-size: 14px; }
+
+  /* ------------------------------------------------------------ workspace */
+  #work { display: none; height: calc(100vh - 52px); }
+  #work.on { display: flex; }
+  .chat { width: 420px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--card); }
+  .chat.hidden { display: none; }
+  .msgs { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 92%; padding: 10px 13px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { align-self: flex-end; background: var(--maroon); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant { align-self: flex-start; background: var(--soft); border-bottom-left-radius: 4px; }
+  .msg .ver { display: inline-block; margin-top: 6px; font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; cursor: pointer; }
+  .msg.assistant.err { background: #fde8e8; color: var(--bad); }
+  .writing { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--maroon); animation: pulse 1s infinite ease-in-out; }
+  @keyframes pulse { 50% { opacity: .25; } }
+  .chat .composer { margin: 12px; }
+  .chat .composer textarea { min-height: 52px; font-size: 15px; }
+
+  .stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .toolbar { height: 50px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--line); background: var(--card); }
+  .toolbar .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; background: var(--card); padding: 6px 11px; font-size: 13px; color: var(--muted); }
+  .seg button.on { background: var(--soft); color: var(--ink); font-weight: 600; }
+  select { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+  .checkbar { display: none; padding: 9px 14px; background: #fde8e8; color: var(--bad); font-size: 13px; border-bottom: 1px solid #f3c6c6; gap: 10px; align-items: flex-start; }
+  .checkbar.on { display: flex; }
+  .checkbar ul { margin: 0; padding-left: 18px; flex: 1; }
+  .canvas { flex: 1; min-height: 0; display: flex; justify-content: center; background: var(--bg); overflow: auto; }
+  .canvas iframe { border: 0; background: #fff; width: 100%; height: 100%; }
+  .canvas.phone { padding: 20px 0; }
+  .canvas.phone iframe { width: 390px; height: 780px; border-radius: 22px; border: 8px solid #222; box-shadow: 0 10px 30px rgba(0,0,0,.15); }
+  .empty { margin: auto; text-align: center; color: var(--muted); max-width: 360px; }
+  .empty .big { font-size: 40px; }
+  pre.code { margin: 0; flex: 1; overflow: auto; padding: 16px; font: 12.5px/1.55 var(--mono); background: #fbfbfa; white-space: pre; }
+
+  #toasts { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 20; }
+  .toast { background: var(--ink); color: #fff; padding: 9px 14px; border-radius: 8px; font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.2); }
+  .toast.err { background: var(--bad); }
+  .toast a { color: #fff; font-weight: 600; }
+
+  @media (max-width: 900px) {
+    .chat { width: 100%; }
+    #work.on .stage { display: none; }
+    #work.on.show-stage .chat { display: none; }
+    #work.on.show-stage .stage { display: flex; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/studio"><span class="mark">✦</span>Studio</a>
+  <span class="crumb" id="crumb"></span>
+  <span class="spacer"></span>
+  <a class="btn ghost" href="/">← Gallery</a>
+</header>
+
+<!-- ---------------------------------------------------------------- home -->
+<section id="home">
+  <div id="notice"></div>
+  <h1>What do you want to build?</h1>
+  <p class="lede">Describe it in plain words. You'll see it take shape on the right, and can keep asking for changes.</p>
+  <form class="composer" id="startForm">
+    <textarea id="startPrompt" placeholder="e.g. A page that shows our department's office hours as a weekly grid, with a search box" autofocus></textarea>
+    <div class="row">
+      <span class="hint">Enter to build · Shift+Enter for a new line</span>
+      <button class="btn primary" id="startBtn">Build ✦</button>
+    </div>
+  </form>
+  <div class="chips" id="chips"></div>
+  <div id="recentWrap" hidden>
+    <h2>Your builds</h2>
+    <div class="recent" id="recent"></div>
+  </div>
+</section>
+
+<!-- ----------------------------------------------------------- workspace -->
+<section id="work">
+  <div class="chat" id="chat">
+    <div class="msgs" id="msgs"></div>
+    <form class="composer" id="turnForm">
+      <textarea id="turnPrompt" placeholder="Ask for a change…"></textarea>
+      <div class="row">
+        <span class="hint" id="turnHint">Enter to send</span>
+        <button class="btn primary" id="turnBtn">Send</button>
+      </div>
+    </form>
+  </div>
+  <div class="stage">
+    <div class="toolbar">
+      <span class="title" id="title"></span>
+      <select id="versionSel" title="Version"></select>
+      <div class="seg" id="viewSeg"><button data-v="preview" class="on">Preview</button><button data-v="code">Code</button></div>
+      <div class="seg" id="deviceSeg"><button data-d="desktop" class="on" title="Desktop">🖥</button><button data-d="phone" title="Phone">📱</button></div>
+      <span class="spacer" style="flex:1"></span>
+      <button class="btn ghost" id="reloadBtn" title="Reload the preview">⟳</button>
+      <button class="btn ghost" id="wideBtn" title="Hide the chat">⛶</button>
+      <button class="btn primary" id="saveBtn" disabled>Save to gallery</button>
+    </div>
+    <div class="checkbar" id="checkbar"><ul id="checkList"></ul><button class="btn" id="fixBtn">Fix it</button></div>
+    <div class="canvas" id="canvas"></div>
+  </div>
+</section>
+
+<div id="toasts"></div>
+
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const S = { configured: true, project: null, version: null, view: 'preview', device: 'desktop', busy: false };
+
+const EXAMPLES = [
+  'A weekly office-hours grid with a search box',
+  'A countdown to commencement with a photo background',
+  'A simple budget tracker that adds up expenses by category',
+  'A sign-up sheet for a workshop with a waitlist',
+  'An org chart for a small department, from a list I paste',
+  'A quiz to check if students read the syllabus',
+];
+
+function toast(html, err = false) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (err ? ' err' : '');
+  el.innerHTML = html;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), 5000);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || 'HTTP ' + res.status); e.data = data; throw e; }
+  return data;
+}
+const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+// Enter submits, Shift+Enter is a newline.
+for (const [ta, form] of [['#startPrompt', '#startForm'], ['#turnPrompt', '#turnForm']]) {
+  $(ta).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $(form).requestSubmit(); }
+  });
+}
+
+// ------------------------------------------------------------------ home
+async function showHome() {
+  $('#home').hidden = false;
+  $('#work').classList.remove('on');
+  $('#crumb').textContent = '';
+  const d = await api('/studio/api/projects');
+  S.configured = d.configured;
+  $('#notice').innerHTML = d.configured ? '' :
+    '<div class="notice">The Studio has no AI model connected yet, so builds can’t run. An administrator needs to set <code>STUDIO_MODEL_URL</code> and <code>STUDIO_MODEL</code>.</div>';
+  $('#chips').innerHTML = '';
+  for (const ex of EXAMPLES) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.textContent = ex;
+    b.onclick = () => { $('#startPrompt').value = ex; $('#startPrompt').focus(); };
+    $('#chips').appendChild(b);
+  }
+  $('#recentWrap').hidden = !d.projects.length;
+  $('#recent').innerHTML = d.projects.map((p) => `
+    <a href="#${p.id}"><div class="t">${esc(p.title)}</div>
+    <div class="m">${p.versions} version${p.versions === 1 ? '' : 's'} · ${new Date(p.updated_at).toLocaleDateString()}${p.gallery_id ? ' · in gallery' : ''}</div></a>`).join('');
+}
+
+$('#startForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const prompt = $('#startPrompt').value.trim();
+  if (!prompt) return;
+  $('#startBtn').disabled = true;
+  try {
+    const p = await post('/studio/api/projects', { prompt });
+    sessionStorage.setItem('studio-pending-' + p.id, prompt);
+    $('#startPrompt').value = '';
+    location.hash = p.id;
+  } catch (err) { toast(esc(err.message), true); }
+  finally { $('#startBtn').disabled = false; }
+};
+
+// ------------------------------------------------------------- workspace
+async function openProject(id) {
+  let p;
+  try { p = await api('/studio/api/projects/' + id); }
+  catch { location.hash = ''; return; }
+  S.project = p;
+  $('#home').hidden = true;
+  $('#work').classList.add('on');
+  $('#crumb').textContent = '/ ' + p.title;
+  $('#title').textContent = p.title;
+  $('#msgs').innerHTML = '';
+  // Pair each assistant reply with the version it produced, in order.
+  let vi = 0;
+  for (let i = 0; i < p.messages.length; i++) {
+    const m = p.messages[i];
+    let v = null;
+    if (m.role === 'assistant') {
+      const prompt = p.messages[i - 1]?.content;
+      const cand = p.versions[vi];
+      if (cand && cand.prompt === prompt) { v = cand; vi++; }
+    }
+    addMsg(m.role, m.content, v);
+  }
+  renderVersions();
+  selectVersion(p.versions.at(-1) || null);
+  const pending = sessionStorage.getItem('studio-pending-' + id);
+  if (pending) { sessionStorage.removeItem('studio-pending-' + id); runTurn(pending); }
+  else $('#turnPrompt').focus();
+}
+
+function addMsg(role, text, version = null) {
+  const el = document.createElement('div');
+  el.className = 'msg ' + role;
+  el.textContent = text;
+  if (version) attachVersion(el, version);
+  $('#msgs').appendChild(el);
+  $('#msgs').scrollTop = $('#msgs').scrollHeight;
+  return el;
+}
+
+function attachVersion(el, v) {
+  const tag = document.createElement('span');
+  tag.className = 'ver';
+  tag.textContent = 'Version ' + v.n;
+  tag.onclick = () => selectVersion(S.project.versions.find((x) => x.n === v.n));
+  el.appendChild(document.createElement('br'));
+  el.appendChild(tag);
+}
+
+function renderVersions() {
+  const sel = $('#versionSel');
+  const vs = S.project.versions;
+  sel.hidden = !vs.length;
+  sel.innerHTML = vs.map((v) => `<option value="${v.n}">Version ${v.n}</option>`).reverse().join('');
+}
+$('#versionSel').onchange = () => selectVersion(S.project.versions.find((v) => v.n === Number($('#versionSel').value)));
+
+function selectVersion(v) {
+  S.version = v;
+  if (v) $('#versionSel').value = String(v.n);
+  $('#saveBtn').disabled = !v || !v.check?.ok || S.busy;
+  $('#saveBtn').textContent = S.project.gallery_id ? 'Update in gallery' : 'Save to gallery';
+  const bad = v && v.check && !v.check.ok;
+  $('#checkbar').classList.toggle('on', Boolean(bad));
+  $('#checkList').innerHTML = bad ? v.check.errors.map((e) => `<li>${esc(e)}</li>`).join('') : '';
+  renderCanvas();
+}
+
+function renderCanvas() {
+  const c = $('#canvas');
+  c.className = 'canvas' + (S.device === 'phone' && S.view === 'preview' ? ' phone' : '');
+  const v = S.version;
+  if (!v) {
+    c.innerHTML = `<div class="empty"><div class="big">✦</div>${S.busy ? 'Building your first version…' : 'Your app will appear here.'}</div>`;
+    return;
+  }
+  if (S.view === 'code') {
+    c.innerHTML = `<pre class="code">${esc(v.html)}</pre>`;
+    return;
+  }
+  // Opaque-origin sandbox: the artifact runs scripts but cannot reach the
+  // Foundry's cookies, storage or same-origin APIs.
+  const f = document.createElement('iframe');
+  f.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox');
+  f.title = 'Preview';
+  f.srcdoc = v.html;
+  c.innerHTML = '';
+  c.appendChild(f);
+}
+
+for (const b of document.querySelectorAll('#viewSeg button')) b.onclick = () => {
+  S.view = b.dataset.v;
+  document.querySelectorAll('#viewSeg button').forEach((x) => x.classList.toggle('on', x === b));
+  renderCanvas();
+};
+for (const b of document.querySelectorAll('#deviceSeg button')) b.onclick = () => {
+  S.device = b.dataset.d;
+  document.querySelectorAll('#deviceSeg button').forEach((x) => x.classList.toggle('on', x === b));
+  renderCanvas();
+};
+$('#reloadBtn').onclick = renderCanvas;
+$('#wideBtn').onclick = () => $('#chat').classList.toggle('hidden');
+
+$('#turnForm').onsubmit = (e) => {
+  e.preventDefault();
+  const prompt = $('#turnPrompt').value.trim();
+  if (!prompt || S.busy) return;
+  $('#turnPrompt').value = '';
+  runTurn(prompt);
+};
+
+$('#fixBtn').onclick = () => {
+  if (!S.version || S.busy) return;
+  runTurn('Fix these problems so the app can be saved:\n- ' + S.version.check.errors.join('\n- '));
+};
+
+function setBusy(on) {
+  S.busy = on;
+  $('#turnBtn').disabled = on;
+  $('#fixBtn').disabled = on;
+  $('#saveBtn').disabled = on || !S.version || !S.version.check?.ok;
+  $('#turnHint').textContent = on ? 'Working…' : 'Enter to send';
+}
+
+/** Send one request and stream the reply: prose shows as it arrives, code shows as progress. */
+async function runTurn(prompt) {
+  addMsg('user', prompt);
+  const bubble = addMsg('assistant', '');
+  const status = document.createElement('div');
+  status.className = 'writing';
+  status.innerHTML = '<span class="dot"></span><span>Thinking…</span>';
+  bubble.appendChild(status);
+  setBusy(true);
+  if (!S.version) renderCanvas();
+
+  let text = '';
+  const show = () => {
+    const at = text.search(/```html/i);
+    const prose = (at >= 0 ? text.slice(0, at) : text).trim();
+    bubble.firstChild?.nodeType === 3 ? (bubble.firstChild.nodeValue = prose) : bubble.prepend(document.createTextNode(prose));
+    if (at >= 0) {
+      const lines = text.slice(at).split('\n').length - 1;
+      status.lastChild.textContent = `Writing the app… ${lines} lines`;
+    }
+    $('#msgs').scrollTop = $('#msgs').scrollHeight;
+  };
+
+  try {
+    const res = await fetch(`/studio/api/projects/${S.project.id}/turns`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt }),
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.error || 'HTTP ' + res.status);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        const event = (block.match(/^event: (.*)$/m) || [])[1];
+        const data = JSON.parse((block.match(/^data: (.*)$/m) || [])[1] || '{}');
+        if (event === 'delta') { text += data.text; show(); }
+        else if (event === 'error') throw new Error(data.error);
+        else if (event === 'done') finishTurn(bubble, status, data);
+      }
+    }
+  } catch (err) {
+    status.remove();
+    bubble.classList.add('err');
+    bubble.textContent = 'Something went wrong: ' + err.message;
+  } finally {
+    setBusy(false);
+    if (S.version) selectVersion(S.version);
+  }
+}
+
+function finishTurn(bubble, status, data) {
+  status.remove();
+  bubble.textContent = data.message || (data.version ? 'Here you go.' : '');
+  if (data.truncated) {
+    bubble.textContent += '\n\n(The reply was cut off before the app was finished. Try asking again, or ask for a smaller change.)';
+  }
+  if (data.title) {
+    S.project.title = data.title;
+    $('#title').textContent = data.title;
+    $('#crumb').textContent = '/ ' + data.title;
+  }
+  if (data.version) {
+    S.project.versions.push(data.version);
+    attachVersion(bubble, data.version);
+    renderVersions();
+    selectVersion(data.version);
+    $('#work').classList.add('show-stage');
+  }
+}
+
+$('#saveBtn').onclick = async () => {
+  if (!S.version) return;
+  $('#saveBtn').disabled = true;
+  try {
+    const r = await post(`/studio/api/projects/${S.project.id}/save`, { version: S.version.n, title: S.project.title });
+    S.project.gallery_id = r.gallery_id;
+    $('#saveBtn').textContent = 'Update in gallery';
+    toast(`Saved version ${r.version} to the gallery. <a href="/share/${esc(r.gallery_id)}" target="_blank" rel="noopener">Open ↗</a>`);
+  } catch (err) {
+    toast(esc(err.message) + (err.data?.errors ? '<br>' + err.data.errors.map(esc).join('<br>') : ''), true);
+  } finally {
+    $('#saveBtn').disabled = !S.version?.check?.ok;
+  }
+};
+
+// ---------------------------------------------------------------- router
+function route() {
+  const id = location.hash.slice(1);
+  if (/^[a-f0-9]{16}$/.test(id)) openProject(id);
+  else showHome();
+}
+addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>

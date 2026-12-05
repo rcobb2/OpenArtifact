@@ -47,6 +47,7 @@
     border-radius: var(--radius); padding: 7px 13px; white-space: nowrap;
   }
   .btn:hover { border-color: var(--accent); color: var(--accent); }
+  a.btn { text-decoration: none; display: inline-flex; align-items: center; font-size: 13px; }
   .btn.primary { background: transparent; border-color: var(--accent); color: var(--accent); }
   .btn.primary:hover { background: rgba(250,178,131,.1); }
   .btn.danger { color: var(--danger); }
@@ -353,6 +354,7 @@
 <header>
   <div class="logo"><span class="mark">▸</span>OpenArtifact <small>artifact vault</small></div>
   <input id="search" type="search" placeholder="Search all folders — title, notes, tags…">
+  <a class="btn primary" id="studioBtn" href="/studio" hidden>✦ Build</a>
   <button class="btn" id="mineBtn" hidden>◉ My apps</button>
   <button class="btn" id="uploadBtn">⬆ Upload files</button>
   <button class="btn" id="driveBtn">☁ Drive</button>
@@ -998,6 +1000,7 @@ async function loadMe() {
   $('#whoamiName').textContent = state.me.name || state.me.email;
   $('#whoamiAdmin').hidden = !state.me.is_admin;
   $('#mineBtn').hidden = false;
+  $('#studioBtn').hidden = false;
   $('#mineBtn').textContent = '\u25CE My apps';
   state.folder = '';   // a discovery gallery opens on everything, not on Unsorted
   loadGoogle();

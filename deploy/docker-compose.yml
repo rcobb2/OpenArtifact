@@ -139,6 +139,12 @@ services:
       # "1" turns on real Apps Script deployment; otherwise publish stops
       # after validation with NOT_IMPLEMENTED. See publisher-mcp/README.md.
       APPS_SCRIPT_LIVE: "${APPS_SCRIPT_LIVE:-}"
+      # Studio model: any OpenAI-compatible chat endpoint (Vertex AI, Azure,
+      # a campus vLLM, LM Studio). Without these the Studio says so and stops.
+      STUDIO_MODEL_URL: "${STUDIO_MODEL_URL:-}"
+      STUDIO_MODEL: "${STUDIO_MODEL:-}"
+      STUDIO_MODEL_KEY: "${STUDIO_MODEL_KEY:-}"
+      STUDIO_DAILY_LIMIT: "${STUDIO_DAILY_LIMIT:-200}"
     volumes:
       - publisher_data:/data
     depends_on:

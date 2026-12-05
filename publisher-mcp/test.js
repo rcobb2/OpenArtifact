@@ -18,7 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const PORTS = { dex: 4911, gallery: 4912, mcp: 4913, google: 4914 };
+const PORTS = { dex: 4911, gallery: 4912, mcp: 4913, google: 4914, model: 4915 };
 const GALLERY_TOKEN = 'internal-test-token';
 const AUDIENCE = 'claude-foundry';
 const ISSUER = `http://localhost:${PORTS.dex}/dex`;
@@ -165,6 +165,45 @@ function startFakeGoogle() {
   });
 }
 
+// ------------------------------------------------------- fake model (OpenAI)
+// Streams a canned reply chosen by the newest user message, so a test can ask
+// for a clean app, an app that breaks a rule, or a reply cut off mid-file.
+const modelRequests = [];
+function startFakeModel() {
+  return new Promise((resolve) => {
+    const s = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      modelRequests.push(body);
+      const last = body.messages.at(-1).content;
+      const reply = /cut off/.test(last)
+        ? 'Starting.\n```html\n<!doctype html><title>Half'
+        : /tracker/.test(last)
+          ? 'Added a tracker.\n```html\n<!doctype html><title>Tracked</title><script src="https://evil.example/t.js"></script>\n```'
+          : /question/.test(last)
+            ? 'Which sheet should it read?'
+            : 'Built a hello page.\n```html\n<!doctype html><title>Hello Studio</title><h1>Hi</h1>\n```';
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      for (let i = 0; i < reply.length; i += 7) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply.slice(i, i + 7) } }] })}\n\n`);
+      }
+      res.end('data: [DONE]\n\n');
+    });
+    s.listen(PORTS.model, () => resolve(s));
+  });
+}
+
+/** POST to a Studio turn and collect the SSE events. */
+async function studioTurn(email, id, prompt) {
+  const r = await asBrowser(email, `/studio/api/projects/${id}/turns`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt }),
+  });
+  const text = await r.text();
+  const events = [...text.matchAll(/event: (\w+)\ndata: (.*)\n/g)].map(([, e, d]) => ({ event: e, data: JSON.parse(d) }));
+  return { status: r.status, events, done: events.find((e) => e.event === 'done')?.data };
+}
+
 /** Store a Google link for a user, as the callback would, with these scopes. */
 function seedLink(dir, key, email, scope) {
   process.env.TOKEN_ENCRYPTION_KEY = key;
@@ -202,6 +241,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
   const repo = path.resolve(__dirname, '..');
   const dex = await startFakeDex();
   const google = await startFakeGoogle();
+  const model = await startFakeModel();
   const tokenKey = crypto.randomBytes(32).toString('hex');
   const G = 'https://www.googleapis.com/auth/';
   const VIEWER = `openid email ${G}drive.metadata.readonly ${G}script.projects.readonly ${G}script.deployments.readonly`;
@@ -232,10 +272,13 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     GOOGLE_DRIVE_API: `http://localhost:${PORTS.google}/drive`,
     GOOGLE_SCRIPT_API: `http://localhost:${PORTS.google}/script`,
     APPS_SCRIPT_LIVE: '1',
+    STUDIO_MODEL_URL: `http://localhost:${PORTS.model}/v1`,
+    STUDIO_MODEL: 'fake-model',
+    STUDIO_DAILY_LIMIT: '5',
   }, __dirname);
 
   const cleanup = () => {
-    gallery.kill(); mcpProc.kill(); dex.close(); google.close();
+    gallery.kill(); mcpProc.kill(); dex.close(); google.close(); model.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   };
 
@@ -490,6 +533,81 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('the existing deployment is updated, so the URL is unchanged',
         googleCalls.some((c) => c.method === 'PUT' && c.path.endsWith('/deployments/d7'))
         && !googleCalls.some((c) => c.method === 'POST' && c.path.endsWith('/deployments')));
+    }
+
+    console.log('\nstudio');
+    const asJson = (email, p, body) => asBrowser(email, p, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    let studioId;
+    {
+      const r = await asBrowser('gina@colgate.edu', '/studio');
+      check('studio page is served to a signed-in user',
+        r.status === 200 && /What do you want to build/.test(await r.text()));
+      const list = await (await asBrowser('gina@colgate.edu', '/studio/api/projects')).json();
+      check('studio reports a configured model', list.configured === true && list.model === 'fake-model');
+      const c = await (await asJson('gina@colgate.edu', '/studio/api/projects', { prompt: 'A hello page' })).json();
+      studioId = c.id;
+      check('a new build is created', /^[a-f0-9]{16}$/.test(studioId || ''));
+    }
+    {
+      const t = await studioTurn('gina@colgate.edu', studioId, 'A hello page');
+      check('a turn streams deltas, then a done event', t.events.some((e) => e.event === 'delta') && !!t.done);
+      check('the reply becomes version 1, titled from the artifact',
+        t.done?.version?.n === 1 && t.done.title === 'Hello Studio' && t.done.version.check.ok === true, JSON.stringify(t.done));
+      check('the prose is separated from the code', t.done?.message === 'Built a hello page.');
+      check('the model gets the Foundry rules as the system prompt',
+        /Foundry Studio/.test(modelRequests.at(-1).messages[0].content));
+    }
+    {
+      const t = await studioTurn('gina@colgate.edu', studioId, 'Make it bigger');
+      const sent = modelRequests.at(-1).messages.at(-1).content;
+      check('the next turn sends the current file with the request',
+        /Make it bigger/.test(sent) && /<title>Hello Studio<\/title>/.test(sent));
+      check('and earlier turns as prose only, not every old version',
+        !modelRequests.at(-1).messages.slice(1, -1).some((m) => /```html/.test(m.content)));
+      check('version 2 exists', t.done?.version?.n === 2);
+    }
+    {
+      const t = await studioTurn('gina@colgate.edu', studioId, 'Add a tracker');
+      check('an outside script fails the checks', t.done?.version?.check?.ok === false
+        && /evil\.example/.test(t.done.version.check.errors.join(' ')), JSON.stringify(t.done?.version?.check));
+      const r = await asJson('gina@colgate.edu', `/studio/api/projects/${studioId}/save`, { version: 3 });
+      check('a version that breaks a rule cannot be saved', r.status === 422);
+    }
+    {
+      const t = await studioTurn('gina@colgate.edu', studioId, 'Ask me a question');
+      check('a clarifying question makes no new version', t.done && !t.done.version && /Which sheet/.test(t.done.message));
+      const t2 = await studioTurn('gina@colgate.edu', studioId, 'This one gets cut off');
+      check('a reply cut off mid-file is flagged, with no version', t2.done?.truncated === true && !t2.done.version);
+    }
+    {
+      const r = await (await asJson('gina@colgate.edu', `/studio/api/projects/${studioId}/save`, { version: 2 })).json();
+      check('a clean version saves to the gallery', !!r.gallery_id && r.version === 2, JSON.stringify(r));
+      const card = (await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?owner=gina@colgate.edu`,
+        { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } })).json())[0];
+      check('the card belongs to its builder and is tagged studio',
+        card?.owner_email === 'gina@colgate.edu' && card.tags.includes('studio') && card.external_id === `studio:${studioId}`);
+      const again = await (await asJson('gina@colgate.edu', `/studio/api/projects/${studioId}/save`, { version: 2 })).json();
+      const cards = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?owner=gina@colgate.edu`,
+        { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } })).json();
+      check('saving again replaces the card rather than duplicating it',
+        cards.length === 1 && cards[0].id === again.gallery_id);
+    }
+    {
+      const r = await asBrowser('hank@colgate.edu', `/studio/api/projects/${studioId}`);
+      check('someone else\'s build is not found', r.status === 404);
+      const t = await studioTurn('hank@colgate.edu', studioId, 'take over');
+      check('nor can they add to it', t.status === 404);
+      const x = await asJson('gina@colgate.edu', '/studio/api/projects', { prompt: 'x' });
+      const xs = await asBrowser('gina@colgate.edu', '/studio/api/projects', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' }, body: '{"prompt":"x"}',
+      });
+      check('cross-site writes are refused', x.status === 201 && xs.status === 403);
+    }
+    {
+      const t = await studioTurn('gina@colgate.edu', studioId, 'one more');
+      check('the daily limit stops further turns', t.status === 429);
     }
 
     console.log('\nvalidation');

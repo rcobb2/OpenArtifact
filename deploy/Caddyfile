@@ -63,13 +63,13 @@
 		reverse_proxy publisher-mcp:8080
 	}
 
-	# The Google account-linking flow and project discovery live on the MCP
-	# server but are driven by the browser, and both act with a person's
-	# Google token, so they must be authenticated. oauth2-proxy's upstream is
+	# The Google account-linking flow, project discovery and the Studio live
+	# on the MCP server but are driven by the browser, and act as a person
+	# (their Google token, their builds), so they must be authenticated. oauth2-proxy's upstream is
 	# the gallery, not this service, so authenticate out-of-band with
 	# forward_auth and then proxy to publisher-mcp carrying the verified
 	# identity.
-	@publisher_browser path /link/* /google/*
+	@publisher_browser path /link/* /google/* /studio /studio/*
 	handle @publisher_browser {
 		forward_auth oauth2-proxy:4180 {
 			uri /oauth2/auth

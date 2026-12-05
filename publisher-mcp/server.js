@@ -28,6 +28,9 @@ const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject, enableEmbedding, buildPowerAppsBundle } = require('./deploy.js');
 const { discoverProjects, GoogleError } = require('./google.js');
+const { createStudio } = require('./studio.js');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const FOUNDRY_HOST = process.env.FOUNDRY_HOST || 'localhost';
@@ -107,7 +110,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
 
 // ------------------------------------------------------------------ gallery
 /** Create the gallery card for a published app, as its owner. */
-async function galleryPublish({ ownerEmail, title, description, runtime, scopes, launchUrl, bundle, externalId, deployStatus }) {
+async function galleryPublish({ ownerEmail, title, description, runtime, scopes, launchUrl, bundle, externalId, deployStatus, tags, folder }) {
   const resp = await fetch(`${GALLERY}/api/import`, {
     method: 'POST',
     headers: {
@@ -118,8 +121,8 @@ async function galleryPublish({ ownerEmail, title, description, runtime, scopes,
       html: bundle,
       title,
       notes: description || '',
-      tags: ['claude', runtime],
-      folder: `Foundry/${runtime === 'apps-script' ? 'Apps Script' : runtime === 'power-apps' ? 'Power Apps' : 'Previews'}`,
+      tags: tags || ['claude', runtime],
+      folder: folder || `Foundry/${runtime === 'apps-script' ? 'Apps Script' : runtime === 'power-apps' ? 'Power Apps' : 'Previews'}`,
       owner_email: ownerEmail,
       runtime,
       scopes,
@@ -362,6 +365,12 @@ async function handle(req, res) {
     return handleGoogleLink(req, res, url, p);
   }
 
+  // --- Studio: build artifacts with a model --------------------------------
+  // Browser-driven, behind the same forward_auth as /link and /google.
+  if (p === '/studio' || p.startsWith('/studio/')) {
+    return handleStudio(req, res, url, p);
+  }
+
   // --- Discovery: the viewer's Apps Script projects -------------------------
   // Same forward_auth as /link, so the email header is verified.
   if (p === '/google/projects' || p.startsWith('/google/projects/')) {
@@ -517,6 +526,18 @@ async function handleGoogleLink(req, res, url, p) {
     + `<a href="https://script.google.com/home/usersettings">script.google.com/home/usersettings</a> — `
     + `the API returns an opaque error without it.`));
 }
+
+// ------------------------------------------------------------------- studio
+const STUDIO_HTML = path.join(__dirname, 'studio.html');
+const handleStudio = createStudio({
+  json, readBody,
+  gallery: {
+    publish: (card) => galleryPublish({ ...card, folder: 'Foundry/Studio' }),
+    remove: galleryDelete,
+  },
+  // Read per request in demo/dev so edits show up; it is small.
+  studioPage: () => fs.readFileSync(STUDIO_HTML, 'utf8'),
+});
 
 // ---------------------------------------------------------------- discovery
 const DISCOVERY_TTL_MS = 2 * 60_000;
