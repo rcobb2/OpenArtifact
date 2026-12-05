@@ -44,9 +44,17 @@ appsscript.json   # manifest, including explicit oauthScopes
 
 - `Code.gs` holds `doGet()` returning `HtmlService.createHtmlOutputFromFile('index')`, plus the
   functions the UI calls via `google.script.run`.
+- Keep `.setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)` on that output, as the
+  template does. The Foundry gallery is where people open their apps, and it shows them inline;
+  without it they only work in a new tab.
 - Use the native services — `SpreadsheetApp`, `DriveApp`, `GmailApp`, `CalendarApp`. Do not
   hand-roll REST calls against Google APIs from inside Apps Script; the native services are
   already authorized as the user.
+- Read-only Sheets access needs the **Sheets advanced service**, not `SpreadsheetApp`:
+  `SpreadsheetApp.openById` / `openByUrl` demand the read-write `spreadsheets` scope even to
+  read. Enable the service under `dependencies.enabledAdvancedServices` (as the template does)
+  and call `Sheets.Spreadsheets.Values.get` with `spreadsheets.readonly`.
+- `Session.getActiveUser().getEmail()` needs `userinfo.email` in `oauthScopes`.
 - `appsscript.json` must set:
 
   ```json
@@ -64,7 +72,7 @@ appsscript.json   # manifest, including explicit oauthScopes
   entitled to. **Never** use `executeAs: "USER_DEPLOYING"` for a campus app — it would run every
   viewer's request with the deployer's access.
 
-Start from `templates/apps-script/`.
+Start from `../../templates/apps-script/`, relative to the directory containing this `SKILL.md`.
 
 ### Power Apps Code Apps
 
@@ -78,7 +86,7 @@ power.config.json # app metadata
   Vite.
 - Declare each connector the app binds, by name, in the scopes manifest.
 
-Start from `templates/power-apps/`.
+Start from `../../templates/power-apps/`, relative to the directory containing this `SKILL.md`.
 
 **Deployment is not yet automated for this target.** Power Apps Code Apps publish only through a
 CLI, and the service-principal path is unreliable in preview — so `publish_to_colgate_foundry`
@@ -119,6 +127,9 @@ If a scope has no one-line justification, remove the scope.
 ## 5. Publish
 
 Once the bundle compiles cleanly and the guardrails are satisfied, call the MCP tool:
+
+In OpenCode, find the tool in the `colgate-foundry` Code Mode namespace and use
+the signature returned by tool search. The same namespace exposes `list_my_foundry_apps`.
 
 ```
 publish_to_colgate_foundry({

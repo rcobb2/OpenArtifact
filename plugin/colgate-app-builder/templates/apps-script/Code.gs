@@ -24,9 +24,13 @@ function getCurrentUser() {
  * Example data call, invoked from the UI via google.script.run.
  * Replace with the app's real logic; keep each entry point small and named
  * for what it does, so the scopes it needs stay obvious.
+ *
+ * Reads through the Sheets advanced service (enabled in appsscript.json).
+ * SpreadsheetApp.openById would demand the read-write `spreadsheets` scope
+ * even for a read; the Sheets API honours `spreadsheets.readonly`.
  */
 function readSheet(spreadsheetId, rangeA1) {
-  var values = SpreadsheetApp.openById(spreadsheetId).getRange(rangeA1).getValues();
+  var values = Sheets.Spreadsheets.Values.get(spreadsheetId, rangeA1).values || [];
   return { values: values };
 }
 

@@ -10,7 +10,9 @@ declare const google: {
     run: {
       withSuccessHandler(cb: (v: unknown) => void): typeof google.script.run;
       withFailureHandler(cb: (e: Error) => void): typeof google.script.run;
-      [fn: string]: (...args: unknown[]) => void;
+      // `any` so the two handler methods above fit the index signature.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      [fn: string]: (...args: any[]) => any;
     };
   };
 };
