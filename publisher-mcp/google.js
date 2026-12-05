@@ -16,6 +16,9 @@
 const DRIVE_API = process.env.GOOGLE_DRIVE_API || 'https://www.googleapis.com/drive/v3';
 const SCRIPT_API = process.env.GOOGLE_SCRIPT_API || 'https://script.googleapis.com/v1';
 const SHEETS_API = process.env.GOOGLE_SHEETS_API || 'https://sheets.googleapis.com/v4';
+const DRIVE_UPLOAD_API = process.env.GOOGLE_DRIVE_UPLOAD_API || 'https://www.googleapis.com/upload/drive/v3';
+const FOLDER_NAME = 'Colgate App Foundry';
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const SLIDES_API = process.env.GOOGLE_SLIDES_API || 'https://slides.googleapis.com/v1';
 
 /** Caps on what one read hands the model, so a big file cannot flood it. */
@@ -308,7 +311,72 @@ async function readSlides(token, ref) {
   };
 }
 
+// ------------------------------------------------------------ Drive storage
+async function send(token, method, url, body, contentType = 'application/json') {
+  const resp = await fetch(url, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': contentType },
+    body: typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const out = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new GoogleError(resp.status, out.error?.message || `HTTP ${resp.status}`);
+  return out;
+}
+
+/** The "Colgate App Foundry" folder this app created in the user's Drive (drive.file sees only those). */
+async function ensureFolder(token) {
+  const q = new URL(`${DRIVE_API}/files`);
+  q.searchParams.set('q', `name='${FOLDER_NAME}' and mimeType='${FOLDER_MIME}' and trashed=false`);
+  q.searchParams.set('fields', 'files(id)');
+  q.searchParams.set('spaces', 'drive');
+  const { files = [] } = await get(token, q.toString());
+  if (files[0]) return files[0].id;
+  return (await send(token, 'POST', `${DRIVE_API}/files?fields=id`, { name: FOLDER_NAME, mimeType: FOLDER_MIME })).id;
+}
+
+/**
+ * Write an artifact's HTML to the user's Drive: a new file in the Foundry
+ * folder, or a new revision of the one saved before (same id, so its
+ * sharing is kept). That file is what Google sharing applies to.
+ */
+async function saveHtmlToDrive(token, { fileId = null, name, html }) {
+  const fields = 'id,webViewLink';
+  if (fileId) {
+    try {
+      await send(token, 'PATCH', `${DRIVE_API}/files/${fileId}?fields=id`, { name });
+      return await send(token, 'PATCH', `${DRIVE_UPLOAD_API}/files/${fileId}?uploadType=media&fields=${fields}`,
+        html, 'text/html; charset=utf-8');
+    } catch (e) {
+      if (e.status !== 404) throw e; // deleted from Drive: make a new one
+    }
+  }
+  const folder = await ensureFolder(token);
+  const boundary = `foundry-${Date.now().toString(36)}`;
+  const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`
+    + JSON.stringify({ name, mimeType: 'text/html', parents: [folder] })
+    + `\r\n--${boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n${html}\r\n--${boundary}--`;
+  return send(token, 'POST', `${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=${fields}`,
+    body, `multipart/related; boundary=${boundary}`);
+}
+
+/** Which of these files Google lets this user see, as {id: true|false}. */
+async function canSee(token, ids) {
+  const out = {};
+  await Promise.all(ids.map(async (id) => {
+    try {
+      await get(token, `${DRIVE_API}/files/${encodeURIComponent(id)}?fields=id&supportsAllDrives=true`);
+      out[id] = true;
+    } catch (e) {
+      if (e.status === 404 || e.status === 403) out[id] = false;
+      else throw e;
+    }
+  }));
+  return out;
+}
+
 module.exports = {
+  saveHtmlToDrive, canSee,
   discoverProjects, searchDrive, readDoc, readSheet, readSheetData, readSlides, fileId,
   classify, pickWebApp, GoogleError, SCRIPT_API,
 };

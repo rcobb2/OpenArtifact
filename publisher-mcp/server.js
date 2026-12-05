@@ -27,7 +27,9 @@ const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject, enableEmbedding } = require('./deploy.js');
-const { discoverProjects, searchDrive, readDoc, readSheet, readSheetData, readSlides, GoogleError } = require('./google.js');
+const {
+  discoverProjects, searchDrive, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, GoogleError,
+} = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -54,11 +56,15 @@ const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
  */
 const G = 'https://www.googleapis.com/auth/';
 const SCOPE_TIERS = {
-  viewer: ['openid', 'email', `${G}drive.metadata.readonly`,
+  // drive.file: save artifacts as files in a "Colgate App Foundry" Drive
+  // folder, so Google sharing applies to them. It reaches only files this app
+  // creates.
+  viewer: ['openid', 'email', `${G}drive.metadata.readonly`, `${G}drive.file`,
     `${G}script.projects.readonly`, `${G}script.deployments.readonly`],
-  creator: ['openid', 'email', `${G}drive.metadata.readonly`,
+  creator: ['openid', 'email', `${G}drive.metadata.readonly`, `${G}drive.file`,
     `${G}script.projects`, `${G}script.deployments`],
 };
+const CAN_STORE = [`${G}drive.file`];
 /**
  * Optional connector for the Studio agent: read the contents of Docs, Sheets
  * and Slides the person can open. Asked for only when they connect it.
@@ -127,7 +133,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
 
 // ------------------------------------------------------------------ gallery
 /** Create the gallery card for a published app, as its owner. */
-async function galleryPublish({ ownerEmail, title, description, runtime, scopes, launchUrl, bundle, externalId, deployStatus, tags, folder, slug }) {
+async function galleryPublish({ ownerEmail, title, description, runtime, scopes, launchUrl, bundle, externalId, deployStatus, tags, folder, slug, aclFile }) {
   const resp = await fetch(`${GALLERY}/api/import`, {
     method: 'POST',
     headers: {
@@ -147,6 +153,8 @@ async function galleryPublish({ ownerEmail, title, description, runtime, scopes,
       deploy_status: deployStatus,
       external_id: externalId || '',
       ...(slug ? { slug } : {}),
+      // The Google file whose sharing decides who may see this card.
+      acl_file: aclFile || '',
       source: 'colgate-publisher-mcp',
     }),
   });
@@ -297,6 +305,9 @@ async function callTool(name, args, user) {
   const card = await galleryPublish({
     ownerEmail: user.email, title, description, runtime,
     scopes, launchUrl, bundle, externalId, deployStatus,
+    // Apps Script: the project's own sharing. Anything else has no Google
+    // file yet, so only its owner sees it.
+    aclFile: runtime === 'apps-script' ? externalId : '',
   });
 
   return {
@@ -369,6 +380,30 @@ async function handle(req, res) {
   }
 
   if (p === '/healthz') return json(res, 200, { ok: true });
+
+  // --- Internal: can this person see these Google files? -------------------
+  // Asked by the gallery to enforce Google sharing on cards. Service-to-service
+  // only (not routed by Caddy), authorized by the shared internal token.
+  if (p === '/internal/access' && req.method === 'POST') {
+    const auth = String(req.headers.authorization || '');
+    const want = `Bearer ${INTERNAL_API_TOKEN}`;
+    if (!INTERNAL_API_TOKEN || auth.length !== want.length
+      || !crypto.timingSafeEqual(Buffer.from(auth), Buffer.from(want))) {
+      return json(res, 401, { error: 'Unauthorized' });
+    }
+    const body = JSON.parse((await readBody(req, 256 * 1024)).toString('utf8') || '{}');
+    const email = String(body.email || '').toLowerCase();
+    const ids = [...new Set((body.files || []).map(String).filter((x) => /^[A-Za-z0-9_-]{10,}$/.test(x)))].slice(0, 200);
+    const token = hasScopes(email, CAN_DISCOVER) || hasScopes(email, CAN_STORE)
+      ? await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET })
+      : null;
+    if (!token) return json(res, 200, { linked: false, access: Object.fromEntries(ids.map((id) => [id, false])) });
+    try {
+      return json(res, 200, { linked: true, access: await canSee(token, ids) });
+    } catch (e) {
+      return json(res, 502, { error: e.message });
+    }
+  }
 
   // --- Google account linking ---------------------------------------------
   // Reached through Caddy's forward_auth, so X-Forwarded-Email is a verified
@@ -584,6 +619,17 @@ const handleStudio = createStudio({
   // the person has not granted what it needs, so the agent can say how to
   // connect instead of failing.
   google: studioGoogle(),
+  // Saving a snapshot as an HTML file in the owner's Drive, so Google sharing
+  // applies to it.
+  drive: {
+    canStore: (email) => hasScopes(email, CAN_STORE),
+    linkUrl: (email, ret) => `/link/google?tier=${linkTier(email)}${ret ? `&return=${encodeURIComponent(ret)}` : ''}`,
+    async save(email, { fileId, name, html }) {
+      const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
+      if (!token) throw new Error('Your Google account is not linked. Connect it from the gallery, then save again.');
+      return saveHtmlToDrive(token, { fileId, name, html });
+    },
+  },
   // Publishing a Studio build as an Apps Script app, as its owner.
   apps: {
     canPublish: (email) => hasScopes(email, CAN_PUBLISH),

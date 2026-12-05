@@ -428,7 +428,8 @@
         <button class="btn primary edit-only" id="mSave">Save</button>
         <button class="btn" id="mFullscreen">⛶ Full screen</button>
         <button class="btn edit-only" id="mDownload">⬇ Download</button>
-        <button class="btn edit-only" id="mShare">⎗ Share</button>
+        <button class="btn edit-only" id="mShare">⎗ Copy link</button>
+        <a class="btn primary edit-only" id="mGoogleShare" target="_blank" rel="noopener" hidden title="Who can see this is decided by Google sharing on this file">Share in Google ↗</a>
       </div>
       <div class="row">
         <button class="btn danger edit-only" id="mDelete">Delete</button>
@@ -925,6 +926,10 @@ function buildFolderSelect(selectedId) {
 function openModal(a) {
   state.current = a;
   $('#mSide').classList.remove('discovered');
+  // Google sharing on the card's file decides who sees it; owners manage it there.
+  const gs = $('#mGoogleShare');
+  gs.hidden = !(a.acl_file && a.owner_email && a.owner_email === state.me.email);
+  if (!gs.hidden) gs.href = 'https://drive.google.com/open?id=' + encodeURIComponent(a.acl_file);
   const frame = $('#modalFrame');
   const live = isLiveApp(a);
   // sandbox only takes effect on the next navigation, so set it before src.

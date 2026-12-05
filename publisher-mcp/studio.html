@@ -602,12 +602,15 @@ $('#saveBtn').onclick = async () => {
     }
     if (!r) return;
     S.project.slug = r.slug;
+    if (r.drive_file) S.project.drive_file = r.drive_file;
     S.project.gallery_id = r.gallery_id;
     $('#saveBtn').textContent = 'Update in gallery';
     const where = shortUrl(r.slug) || `/share/${r.gallery_id}`;
-    toast(`Saved version ${r.version} to the gallery. <a href="${esc(where)}" target="_blank" rel="noopener">Open \u2197</a>`);
+    toast(`Saved version ${r.version} to your Drive and the gallery. <a href="${esc(where)}" target="_blank" rel="noopener">Open \u2197</a>`
+      + (r.drive_file?.link ? ` \u00b7 <a href="${esc(r.drive_file.link)}" target="_blank" rel="noopener">Share in Google \u2197</a>` : ''));
   } catch (err) {
-    toast(esc(err.message) + (err.data?.errors ? '<br>' + err.data.errors.map(esc).join('<br>') : ''), true);
+    toast(esc(err.message) + (err.data?.link_url ? ` <a href="${esc(err.data.link_url)}">Allow it \u2192</a>` : '')
+      + (err.data?.errors ? '<br>' + err.data.errors.map(esc).join('<br>') : ''), true);
   } finally {
     $('#saveBtn').disabled = !S.version?.check?.ok;
   }

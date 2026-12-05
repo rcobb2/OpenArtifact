@@ -121,6 +121,10 @@ const DEPLOYMENTS = {
   [PROJ.plain]: [HEAD, webApp(4, 'd7', 'DOMAIN', 'USER_ACCESSING')],
 };
 const googleCalls = [];
+// Drive files this app created, with who may see them: id -> { owner, name, html, viewers }
+const driveStore = new Map();
+let driveSeq = 0;
+const tokenEmail = (req) => (String(req.headers.authorization || '').match(/^Bearer at-rt-(.+)$/) || [])[1] || '';
 const DOC_ID = 'docAAAAAAAAAAAAAAAAAAAAAA';
 const SHEET_ID = 'sheetAAAAAAAAAAAAAAAAAAAA';
 const SLIDES_ID = 'slidesAAAAAAAAAAAAAAAAAAA';
@@ -140,6 +144,42 @@ function startFakeGoogle() {
           return send(200, { access_token: 'at-new', refresh_token: 'rt-new', expires_in: 3600, scope: 'openid email' });
         }
         return send(200, { access_token: `at-${f.get('refresh_token')}`, expires_in: 3600 });
+      }
+      if (url.pathname === '/__test/share' && req.method === 'POST') {
+        const { id, email } = JSON.parse(body);
+        driveStore.get(id)?.viewers.add(email);
+        return send(200, {});
+      }
+      if (url.pathname === '/drive/files' && req.method === 'POST') { // folder
+        const id = `folder${++driveSeq}AAAAAAAAAAAA`;
+        driveStore.set(id, { owner: tokenEmail(req), name: JSON.parse(body).name, folder: true, viewers: new Set() });
+        return send(200, { id });
+      }
+      if (url.pathname === '/drive/files' && /application\/vnd\.google-apps\.folder/.test(url.searchParams.get('q') || '')) {
+        const me = tokenEmail(req);
+        return send(200, { files: [...driveStore].filter(([, f]) => f.folder && f.owner === me).map(([id]) => ({ id })) });
+      }
+      if (url.pathname === '/upload/files' && req.method === 'POST') {
+        const id = `html${++driveSeq}AAAAAAAAAAAAAAAA`;
+        const meta = JSON.parse(body.split('\r\n\r\n')[1].split('\r\n')[0]);
+        const html = body.split('\r\n\r\n')[2].replace(/\r\n--foundry-[a-z0-9]+--$/, '');
+        driveStore.set(id, { owner: tokenEmail(req), name: meta.name, parents: meta.parents, html, viewers: new Set() });
+        return send(200, { id, webViewLink: `https://drive.google.com/file/d/${id}/view` });
+      }
+      const up = url.pathname.match(/^\/upload\/files\/([^/]+)$/);
+      if (up && req.method === 'PATCH') {
+        const f = driveStore.get(up[1]);
+        if (!f || f.owner !== tokenEmail(req)) return send(404, { error: { message: 'File not found' } });
+        f.html = body;
+        return send(200, { id: up[1], webViewLink: `https://drive.google.com/file/d/${up[1]}/view` });
+      }
+      const df = url.pathname.match(/^\/drive\/files\/([^/]+)$/);
+      if (df && driveStore.has(df[1])) {
+        const f = driveStore.get(df[1]);
+        const me = tokenEmail(req);
+        if (f.owner !== me && !f.viewers.has(me)) return send(404, { error: { message: 'File not found' } });
+        if (req.method === 'PATCH') f.name = JSON.parse(body).name;
+        return send(200, { id: df[1] });
       }
       if (url.pathname === '/drive/files') return send(200, { files: DRIVE_FILES });
       if (url.pathname === `/drive/files/${DOC_ID}`) {
@@ -355,18 +395,22 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
   const harness = await startFakeHarness();
   const tokenKey = crypto.randomBytes(32).toString('hex');
   const G = 'https://www.googleapis.com/auth/';
-  const VIEWER = `openid email ${G}drive.metadata.readonly ${G}script.projects.readonly ${G}script.deployments.readonly`;
-  const CREATOR = `openid email ${G}drive.metadata.readonly ${G}script.projects ${G}script.deployments`;
+  const VIEWER = `openid email ${G}drive.metadata.readonly ${G}drive.file ${G}script.projects.readonly ${G}script.deployments.readonly`;
+  const CREATOR = `openid email ${G}drive.metadata.readonly ${G}drive.file ${G}script.projects ${G}script.deployments`;
   seedLink(path.join(tmp, 'mcp'), tokenKey, 'dana@colgate.edu', VIEWER);
   seedLink(path.join(tmp, 'mcp'), tokenKey, 'erin@colgate.edu', CREATOR);
   // Linked before discovery existed: can publish, cannot list Drive.
   seedLink(path.join(tmp, 'mcp'), tokenKey, 'olga@colgate.edu', `openid email ${G}script.projects ${G}script.deployments`);
+  // Studio builders and viewers for the sharing tests (the gallery asks this instance).
+  seedLink(path.join(tmp, 'mcp'), tokenKey, 'gina@colgate.edu', VIEWER);
+  seedLink(path.join(tmp, 'mcp'), tokenKey, 'hank@colgate.edu', VIEWER);
 
   const gallery = startProc('gallery', path.join(repo, 'server.js'), {
     PORT: String(PORTS.gallery), DATA_DIR: path.join(tmp, 'gallery'),
     TRUST_PROXY_AUTH: '1', INTERNAL_API_TOKEN: GALLERY_TOKEN,
     FOUNDRY_ADMINS: 'admin@colgate.edu',
     FOUNDRY_APEX: 'localhost', PUBLIC_ORIGIN: `http://localhost:${PORTS.gallery}`,
+    PUBLISHER_INTERNAL_URL: `http://localhost:${PORTS.mcp}`, ACCESS_NO_TTL_MS: '0',
   }, repo);
 
   const mcpProc = startProc('mcp', path.join(__dirname, 'server.js'), {
@@ -382,6 +426,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
     GOOGLE_TOKEN_URL: `http://localhost:${PORTS.google}/token`,
     GOOGLE_DRIVE_API: `http://localhost:${PORTS.google}/drive`,
+    GOOGLE_DRIVE_UPLOAD_API: `http://localhost:${PORTS.google}/upload`,
     GOOGLE_SCRIPT_API: `http://localhost:${PORTS.google}/script`,
     APPS_SCRIPT_LIVE: '1',
     STUDIO_MODEL_URL: `http://localhost:${PORTS.model}/v1`,
@@ -400,6 +445,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
     GOOGLE_TOKEN_URL: `http://localhost:${PORTS.google}/token`,
     GOOGLE_DRIVE_API: `http://localhost:${PORTS.google}/drive`,
+    GOOGLE_DRIVE_UPLOAD_API: `http://localhost:${PORTS.google}/upload`,
     GOOGLE_SCRIPT_API: `http://localhost:${PORTS.google}/script`,
     GOOGLE_SHEETS_API: `http://localhost:${PORTS.google}/sheets`,
     GOOGLE_SLIDES_API: `http://localhost:${PORTS.google}/slides`,
@@ -965,6 +1011,46 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('and the existing app keeps its address', still.status === 200);
       const keep = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${appId}/publish`, { method: 'POST', body: '{}' })).json();
       check('republishing keeps the short name', keep.slug === 'budget-app' && keep.updated === true, JSON.stringify(keep));
+    }
+
+    console.log('\nGoogle sharing decides who sees a card');
+    {
+      const galleryAs = (email, p) => fetch(`http://localhost:${PORTS.gallery}${p}`, { headers: { 'X-Forwarded-Email': email } });
+      const { id } = await (await asJson('gina@colgate.edu', '/studio/api/projects', { prompt: 'x' })).json();
+      // Gina's turns are used up for today; reuse her earlier clean build.
+      const saved = await (await asJson('gina@colgate.edu', `/studio/api/projects/${studioId}/save`, { version: 2 })).json();
+      const file = driveStore.get(saved.drive_file?.id);
+      check('saving a snapshot writes it as an HTML file in the owner\'s Drive',
+        file?.owner === 'gina@colgate.edu' && /Hello Studio/.test(file.html) && /\.html$/.test(file.name)
+        && driveStore.get(file.parents?.[0])?.name === 'Colgate App Foundry', JSON.stringify({ saved, name: file?.name }));
+      const card = await (await galleryAs('gina@colgate.edu', `/api/artifacts/${saved.gallery_id}`)).json();
+      check('the card is governed by that Drive file', card.acl_file === saved.drive_file.id);
+
+      const hankList = await (await galleryAs('hank@colgate.edu', '/api/artifacts?folder=')).json();
+      check('someone it isn\'t shared with doesn\'t see the card', !hankList.some((a) => a.id === saved.gallery_id));
+      check('nor can they open it directly', (await galleryAs('hank@colgate.edu', `/raw/${saved.gallery_id}`)).status === 404
+        && (await galleryAs('hank@colgate.edu', `/share/${saved.gallery_id}`)).status === 404);
+      check('samples with no owner stay visible to everyone', hankList.some((a) => !a.owner_email));
+
+      await fetch(`http://localhost:${PORTS.google}/__test/share`, { method: 'POST', body: JSON.stringify({ id: saved.drive_file.id, email: 'hank@colgate.edu' }) });
+      const after = await (await galleryAs('hank@colgate.edu', '/api/artifacts?folder=')).json();
+      check('once shared in Google, they see it', after.some((a) => a.id === saved.gallery_id));
+      check('and can open it', (await galleryAs('hank@colgate.edu', `/raw/${saved.gallery_id}`)).status === 200);
+      const zed = await (await galleryAs('zed@colgate.edu', '/api/artifacts?folder=')).json();
+      check('someone who never connected Google sees only public samples and their own', !zed.some((a) => a.owner_email));
+
+      const again = await (await asJson('gina@colgate.edu', `/studio/api/projects/${studioId}/save`, { version: 2 })).json();
+      check('saving again updates the same Drive file, keeping its sharing',
+        again.drive_file?.id === saved.drive_file.id && driveStore.get(saved.drive_file.id).viewers.has('hank@colgate.edu'),
+        JSON.stringify(again));
+      check('and the new card still follows it', (await galleryAs('hank@colgate.edu', `/raw/${again.gallery_id}`)).status === 200);
+
+      const { id: olgaId } = await (await asJson('olga@colgate.edu', '/studio/api/projects', { prompt: 'x' })).json();
+      await studioTurn('olga@colgate.edu', olgaId, 'A hello page');
+      const noStore = await asJson('olga@colgate.edu', `/studio/api/projects/${olgaId}/save`, {});
+      const ns = await noStore.json();
+      check('without Drive permission, saving explains and links to the consent, returning to the build',
+        noStore.status === 403 && ns.link_url === `/link/google?tier=creator&return=${encodeURIComponent(`/studio#${olgaId}`)}`, JSON.stringify(ns));
     }
 
     console.log('\nlinking: Docs connector');

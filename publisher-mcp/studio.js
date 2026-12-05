@@ -664,7 +664,7 @@ async function chooseSlug(gallery, project, requested) {
  *   POST /studio/api/projects/:id/turns  { prompt } -> streamed reply (SSE)
  *   POST /studio/api/projects/:id/save   { version } -> gallery card
  */
-function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, apps }) {
+function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, apps, drive }) {
   const agentMode = Boolean(AGENT_URL);
   const configured = Boolean(MODEL && (agentMode || MODEL_URL));
 
@@ -799,7 +799,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
 
     if (!m[2] && req.method === 'GET') {
       return json(res, 200, {
-        ...summary(project), messages: project.messages, app: project.app || null,
+        ...summary(project), messages: project.messages, app: project.app || null, drive_file: project.drive_file || null,
         slug: project.slug || null, app_origin: gallery.appOrigin || null,
         connectors: { docs: Boolean(google?.hasDocs(email)), connect_docs_url: google?.connectDocsUrl(email, `/studio#${project.id}`) },
         versions: project.versions.map((v) => shown(v, project)),
@@ -877,19 +877,37 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
       }
       const chosen = await chooseSlug(gallery, project, body.slug);
       if (chosen.problem) return json(res, 409, { error: chosen.problem, field: 'slug' });
+      // The snapshot lives as an HTML file in the owner's Drive; its Google
+      // sharing decides who sees the card.
+      if (drive && !drive.canStore(email)) {
+        return json(res, 403, {
+          error: 'Saving puts the app in your Google Drive, so you can share it like any file. That needs one more Google permission.',
+          link_url: drive.linkUrl(email, `/studio#${project.id}`),
+        });
+      }
+      const html = withData(v.html, project);
+      let file = null;
+      if (drive) {
+        try {
+          file = await drive.save(email, { fileId: project.drive_file?.id, name: `${project.title}.html`, html });
+        } catch (e) {
+          return json(res, 502, { error: `Could not save to your Drive: ${e.message}` });
+        }
+      }
       if (project.gallery_id) await gallery.remove(project.gallery_id);
       const card = await gallery.publish({
-        slug: chosen.slug,
+        slug: chosen.slug, aclFile: file?.id || '',
         ownerEmail: email, title: String(body.title || project.title).slice(0, 120),
         description: String(body.description || ''), runtime: 'static-preview',
-        scopes: [], launchUrl: '', bundle: withData(v.html, project), externalId: `studio:${project.id}`,
+        scopes: [], launchUrl: '', bundle: html, externalId: `studio:${project.id}`,
         deployStatus: 'none', tags: ['studio'],
       });
       project.gallery_id = card.id;
       project.slug = chosen.slug;
+      if (file) project.drive_file = { id: file.id, link: file.webViewLink };
       project.updated_at = new Date().toISOString();
       save(project);
-      return json(res, 200, { gallery_id: card.id, version: v.n, slug: chosen.slug });
+      return json(res, 200, { gallery_id: card.id, version: v.n, slug: chosen.slug, drive_file: project.drive_file || null });
     }
 
     if (m[2] === '/publish' && req.method === 'POST') {
@@ -925,6 +943,8 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         runtime: 'apps-script', scopes: built.scopes, launchUrl: result.launchUrl,
         bundle: built.files['index.html'], externalId: result.scriptId, deployStatus: 'deployed',
         tags: ['studio'], slug: chosen.slug,
+        // Inside a sheet: the sheet's sharing; standalone: the project's.
+        aclFile: (project.app ? project.app.bound_to : result.boundTo) || result.scriptId,
       });
       project.gallery_id = card.id;
       project.slug = chosen.slug;

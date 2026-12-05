@@ -56,6 +56,13 @@ const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 const RESERVED_SLUGS = new Set(['www', 'api', 'mcp', 'dex', 'studio', 'admin', 'foundry', 'auth', 'login',
   'oauth', 'oauth2', 'link', 'google', 'mail', 'static', 'assets', 'app', 'apps', 'raw', 'share', 'go', 'colgate']);
 
+/**
+ * Google sharing decides who sees a card: each card names the Google file
+ * whose sharing applies (acl_file: a snapshot's Drive copy, an app's sheet or
+ * project), and publisher-mcp asks Google with the viewer's own token.
+ */
+const PUBLISHER_INTERNAL_URL = (process.env.PUBLISHER_INTERNAL_URL || '').replace(/\/$/, '');
+
 const RUNTIMES = new Set(['static-preview', 'apps-script']);
 const DEPLOY_STATES = new Set(['none', 'pending', 'deployed', 'failed']);
 const LOCAL_USER = { email: '', name: 'local', isAdmin: true, isService: false, anonymous: true };
@@ -103,6 +110,7 @@ ensureColumn('owner_email', 'owner_email TEXT NOT NULL DEFAULT \'\'');
 ensureColumn('deploy_status', "deploy_status TEXT NOT NULL DEFAULT 'none'");
 ensureColumn('external_id', 'external_id TEXT NOT NULL DEFAULT \'\'');
 ensureColumn('slug', 'slug TEXT');
+ensureColumn('acl_file', "acl_file TEXT NOT NULL DEFAULT ''");
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_slug ON artifacts(slug) WHERE slug IS NOT NULL AND slug <> ''");
 
 // ----------------------------------------------------------------- helpers
@@ -505,7 +513,7 @@ function normalizeSlug(value, except = null) {
 function createArtifact({
   html, title, tags = [], notes = '', source = '', folder_id = null, kind = null,
   runtime = null, launch_url = '', scopes = [], owner_email = '', deploy_status = null, external_id = '',
-  slug = null,
+  slug = null, acl_file = '',
 }) {
   if (typeof html !== 'string' || !html.trim()) throw httpError(400, 'Empty content');
   folder_id = folder_id || null;
@@ -520,13 +528,13 @@ function createArtifact({
   const now = new Date().toISOString();
   db.prepare(`INSERT INTO artifacts (id, filename, title, tags, notes, source, size, folder_id,
                                      runtime, launch_url, scopes, owner_email, deploy_status, external_id,
-                                     slug, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                                     slug, acl_file, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, filename, finalTitle, JSON.stringify(normalizeTags(tags)), String(notes), String(source),
          Buffer.byteLength(html), folder_id,
          normalizeRuntime(runtime), normalizeLaunchUrl(launch_url), JSON.stringify(normalizeScopes(scopes)),
          String(owner_email || '').trim().toLowerCase(), normalizeDeployStatus(deploy_status), String(external_id || ''),
-         slug, now, now);
+         slug, String(acl_file || ''), now, now);
   return getArtifact(id);
 }
 
@@ -841,6 +849,60 @@ async function ghGet(url, token) {
 // ------------------------------------------------------------------- routes
 const INDEX_HTML = path.join(__dirname, 'public', 'index.html');
 
+// ------------------------------------------------------------ who sees what
+const ACCESS_OK_TTL = 5 * 60_000;
+const ACCESS_NO_TTL = parseInt(process.env.ACCESS_NO_TTL_MS || '60000', 10); // so a new share shows up quickly
+const accessCache = new Map(); // `${email}|${file}` -> { ok, at }
+
+/** Google's answer, per file, to "can this person see it?" (cached briefly). */
+async function googleAccess(email, files) {
+  const out = new Map();
+  const ask = [];
+  for (const f of files) {
+    const hit = accessCache.get(`${email}|${f}`);
+    if (hit && Date.now() - hit.at < (hit.ok ? ACCESS_OK_TTL : ACCESS_NO_TTL)) out.set(f, hit.ok);
+    else ask.push(f);
+  }
+  if (ask.length && PUBLISHER_INTERNAL_URL) {
+    try {
+      const resp = await fetch(`${PUBLISHER_INTERNAL_URL}/internal/access`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${INTERNAL_API_TOKEN}` },
+        body: JSON.stringify({ email, files: ask }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const body = await resp.json().catch(() => ({}));
+      for (const f of ask) {
+        const ok = Boolean(body.access?.[f]);
+        if (resp.ok) accessCache.set(`${email}|${f}`, { ok, at: Date.now() });
+        out.set(f, ok);
+      }
+    } catch (e) {
+      console.warn(`access check failed: ${e.message}`);
+    }
+  }
+  for (const f of ask) if (!out.has(f)) out.set(f, false); // fail closed
+  return out;
+}
+
+/**
+ * The cards this person may see: their own, unowned samples, and anything
+ * whose Google file they can open. Admins and the service see everything.
+ * Single-user mode is unchanged.
+ */
+async function visibleTo(user, list) {
+  if (!TRUST_PROXY_AUTH || user.isService || user.isAdmin) return list;
+  const email = user.email;
+  const others = list.filter((a) => a.owner_email && a.owner_email !== email && a.acl_file);
+  const access = others.length ? await googleAccess(email, [...new Set(others.map((a) => a.acl_file))]) : new Map();
+  return list.filter((a) => !a.owner_email || a.owner_email === email || (a.acl_file && access.get(a.acl_file)));
+}
+
+/** 404 rather than 403, so a card's existence doesn't leak. */
+async function assertCanView(user, a) {
+  if (!(await visibleTo(user, [a])).length) throw httpError(404, 'Artifact not found');
+}
+
 // --------------------------------------------------------------- short names
 function signSlug(payload) {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -918,6 +980,14 @@ async function handleAppHost(req, res, ctx, slug, url) {
       res.writeHead(302, { Location: `${PUBLIC_ORIGIN}/go/auth?slug=${slug}&rd=${encodeURIComponent(rd)}`, 'Cache-Control': 'no-store' });
       return res.end();
     }
+    const viewer = { email: session.e, isAdmin: ADMINS.has(session.e), isService: false };
+    if (!(await visibleTo(viewer, [art])).length) {
+      const owner = escHtml(art.owner_email || 'its owner');
+      const ask = art.acl_file ? ` <a href="https://drive.google.com/open?id=${encodeURIComponent(art.acl_file)}">Request access in Google</a>.` : '';
+      return send(res, 403, `<!doctype html><meta charset="utf-8"><title>No access</title>`
+        + `<p style="font:16px system-ui;padding:40px;max-width:560px">You don\u2019t have access to this app. `
+        + `Ask ${owner} to share it with you.${ask}</p>`, { 'Content-Type': 'text/html; charset=utf-8' });
+    }
   }
 
   if (url.pathname !== '/') throw httpError(404, 'Not found');
@@ -992,20 +1062,20 @@ async function handle(req, res, ctx) {
   if (method === 'GET' && p === '/api/artifacts') {
     ctx.route = '/api/artifacts';
     const ownerParam = url.searchParams.get('owner');
-    return send(res, 200, listArtifacts({
+    return send(res, 200, await visibleTo(user, listArtifacts({
       q: url.searchParams.get('q'),
       tag: url.searchParams.get('tag'),
       folder: url.searchParams.get('folder'),
       owner: ownerParam === 'me' ? (user.email || null) : ownerParam,
       runtime: url.searchParams.get('runtime'),
-    }));
+    })));
   }
 
   // Tag counts
   if (method === 'GET' && p === '/api/tags') {
     ctx.route = '/api/tags';
     const counts = {};
-    for (const a of listArtifacts()) for (const t of a.tags) counts[t] = (counts[t] || 0) + 1;
+    for (const a of await visibleTo(user, listArtifacts())) for (const t of a.tags) counts[t] = (counts[t] || 0) + 1;
     return send(res, 200, counts);
   }
 
@@ -1083,7 +1153,7 @@ async function handle(req, res, ctx) {
         owner_email: ownerFor(user, fields),
         runtime: fields.runtime, launch_url: fields.launch_url ?? '',
         scopes: fields.scopes, deploy_status: fields.deploy_status, external_id: fields.external_id ?? '',
-        slug: fields.slug,
+        slug: fields.slug, acl_file: fields.acl_file,
       };
       const files = parts.filter((pt) => pt.filename);
       for (const pt of files) {
@@ -1111,7 +1181,7 @@ async function handle(req, res, ctx) {
         owner_email: ownerFor(user, j),
         runtime: j.runtime, launch_url: j.launch_url ?? '',
         scopes: j.scopes, deploy_status: j.deploy_status, external_id: j.external_id ?? '',
-        slug: j.slug,
+        slug: j.slug, acl_file: j.acl_file,
       };
       if (j.url) imported.push(await importFromUrl(j.url, common));
       else if (j.html) imported.push(createArtifact({ html: j.html, ...common, source: j.source || 'api-import' }));
@@ -1134,7 +1204,7 @@ async function handle(req, res, ctx) {
     const a = getArtifact(m[1]);
     if (!a) throw httpError(404, 'Artifact not found');
 
-    if (method === 'GET') return send(res, 200, a);
+    if (method === 'GET') { await assertCanView(user, a); return send(res, 200, a); }
 
     if (method === 'PATCH' || method === 'PUT') {
       assertCanModify(user, a);
@@ -1172,6 +1242,7 @@ async function handle(req, res, ctx) {
     ctx.route = '/raw/:id';
     const a = getArtifact(m[1]);
     if (!a) throw httpError(404, 'Artifact not found');
+    await assertCanView(user, a);
     const file = artifactDiskPath(a);
     if (!fs.existsSync(file)) throw httpError(410, 'Artifact file missing on disk');
     const headers = {
@@ -1272,6 +1343,7 @@ async function handle(req, res, ctx) {
     ctx.route = '/share/:id';
     const a = getArtifact(m[1]);
     if (!a) throw httpError(404, 'Artifact not found');
+    await assertCanView(user, a);
     const tagsHtml = a.tags.map(t => `<span class="tag">${escHtml(t)}</span>`).join('');
     // A deployed app runs live from its vendor runtime (launch_url is limited
     // to LAUNCH_URL_HOSTS); it needs its own origin to see the viewer's
