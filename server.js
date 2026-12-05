@@ -43,6 +43,19 @@ const LAUNCH_HOSTS = new Set((process.env.LAUNCH_URL_HOSTS
 /** Restore the old, unrestricted URL-import behaviour (localhost use only). */
 const ALLOW_PRIVATE_IMPORT = /^(1|true|yes)$/i.test(process.env.ALLOW_PRIVATE_IMPORT || '');
 
+/**
+ * Short names: <name>.<FOUNDRY_APEX> serves one card. Apps Script cards
+ * redirect to their Google URL (Google decides who gets in); everything else
+ * is served here to signed-in people, using a per-host session handed over
+ * from the main site, since the SSO cookie belongs to the main host only.
+ */
+const FOUNDRY_APEX = (process.env.FOUNDRY_APEX || '').toLowerCase().replace(/:\d+$/, '');
+const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || '').replace(/\/$/, '');
+const SLUG_SECRET = process.env.SLUG_SECRET || INTERNAL_API_TOKEN;
+const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+const RESERVED_SLUGS = new Set(['www', 'api', 'mcp', 'dex', 'studio', 'admin', 'foundry', 'auth', 'login',
+  'oauth', 'oauth2', 'link', 'google', 'mail', 'static', 'assets', 'app', 'apps', 'raw', 'share', 'go', 'colgate']);
+
 const RUNTIMES = new Set(['static-preview', 'apps-script']);
 const DEPLOY_STATES = new Set(['none', 'pending', 'deployed', 'failed']);
 const LOCAL_USER = { email: '', name: 'local', isAdmin: true, isService: false, anonymous: true };
@@ -89,6 +102,8 @@ ensureColumn('scopes', "scopes TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('owner_email', 'owner_email TEXT NOT NULL DEFAULT \'\'');
 ensureColumn('deploy_status', "deploy_status TEXT NOT NULL DEFAULT 'none'");
 ensureColumn('external_id', 'external_id TEXT NOT NULL DEFAULT \'\'');
+ensureColumn('slug', 'slug TEXT');
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_slug ON artifacts(slug) WHERE slug IS NOT NULL AND slug <> ''");
 
 // ----------------------------------------------------------------- helpers
 const newId = () => crypto.randomBytes(5).toString('hex');
@@ -470,15 +485,34 @@ function getArtifact(id) {
   return rowToArtifact(db.prepare('SELECT * FROM artifacts WHERE id = ?').get(id));
 }
 
+/** Why a short name can't be used, or null. `except` is the card that may already hold it. */
+function slugProblem(slug, except = null) {
+  if (!SLUG_RE.test(slug)) return 'Use 1 to 40 lowercase letters, digits and dashes, starting and ending with a letter or digit.';
+  if (RESERVED_SLUGS.has(slug)) return `"${slug}" is reserved.`;
+  const holder = db.prepare('SELECT id FROM artifacts WHERE slug = ?').get(slug);
+  if (holder && holder.id !== except) return `"${slug}" is taken.`;
+  return null;
+}
+
+function normalizeSlug(value, except = null) {
+  const slug = String(value ?? '').trim().toLowerCase();
+  if (!slug) return null;
+  const problem = slugProblem(slug, except);
+  if (problem) throw httpError(problem.endsWith('taken.') ? 409 : 400, problem);
+  return slug;
+}
+
 function createArtifact({
   html, title, tags = [], notes = '', source = '', folder_id = null, kind = null,
   runtime = null, launch_url = '', scopes = [], owner_email = '', deploy_status = null, external_id = '',
+  slug = null,
 }) {
   if (typeof html !== 'string' || !html.trim()) throw httpError(400, 'Empty content');
   folder_id = folder_id || null;
   if (folder_id && !getFolder(folder_id)) throw httpError(404, 'Folder not found');
   if (kind !== 'html' && kind !== 'tsx') kind = null;
   kind = kind || (looksLikeTsx(html) ? 'tsx' : 'html');
+  slug = normalizeSlug(slug);
   const id = newId();
   const finalTitle = (title && String(title).trim()) || (kind === 'tsx' ? extractTsxTitle(html) : extractTitle(html));
   const filename = `${slugify(finalTitle)}-${id}.${kind === 'tsx' ? 'tsx' : 'html'}`;
@@ -486,13 +520,13 @@ function createArtifact({
   const now = new Date().toISOString();
   db.prepare(`INSERT INTO artifacts (id, filename, title, tags, notes, source, size, folder_id,
                                      runtime, launch_url, scopes, owner_email, deploy_status, external_id,
-                                     created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                                     slug, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, filename, finalTitle, JSON.stringify(normalizeTags(tags)), String(notes), String(source),
          Buffer.byteLength(html), folder_id,
          normalizeRuntime(runtime), normalizeLaunchUrl(launch_url), JSON.stringify(normalizeScopes(scopes)),
          String(owner_email || '').trim().toLowerCase(), normalizeDeployStatus(deploy_status), String(external_id || ''),
-         now, now);
+         slug, now, now);
   return getArtifact(id);
 }
 
@@ -807,10 +841,107 @@ async function ghGet(url, token) {
 // ------------------------------------------------------------------- routes
 const INDEX_HTML = path.join(__dirname, 'public', 'index.html');
 
+// --------------------------------------------------------------- short names
+function signSlug(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SLUG_SECRET).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifySlug(token) {
+  const [body, sig] = String(token || '').split('.');
+  if (!body || !sig || !SLUG_SECRET) return null;
+  const want = crypto.createHmac('sha256', SLUG_SECRET).update(body).digest();
+  const got = Buffer.from(sig, 'base64url');
+  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return null;
+  try {
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    return p.x > Date.now() ? p : null;
+  } catch { return null; }
+}
+
+/** The card's short name, if this request is for <name>.<FOUNDRY_APEX>. */
+function slugFromHost(host) {
+  if (!FOUNDRY_APEX) return null;
+  const h = String(host || '').toLowerCase().replace(/:\d+$/, '');
+  if (!h.endsWith(`.${FOUNDRY_APEX}`)) return null;
+  const label = h.slice(0, -FOUNDRY_APEX.length - 1);
+  return SLUG_RE.test(label) ? label : null;
+}
+
+/** e.g. "https://{name}.foundry.colgate.edu" or "http://{name}.localhost:4747". */
+function appOriginTemplate() {
+  if (!FOUNDRY_APEX || !PUBLIC_ORIGIN) return null;
+  const u = new URL(PUBLIC_ORIGIN);
+  return `${u.protocol}//{name}.${FOUNDRY_APEX}${u.port ? `:${u.port}` : ''}`;
+}
+const appOrigin = (slug) => appOriginTemplate().replace('{name}', slug);
+
+/** A same-site path to return to, never another origin. */
+const safePath = (p) => (typeof p === 'string' && /^\/(?!\/)/.test(p) && !/[\r\n]/.test(p) ? p : '/');
+
+const APP_COOKIE = 'foundry_app';
+
+async function handleAppHost(req, res, ctx, slug, url) {
+  ctx.route = 'app-host';
+  const a = db.prepare('SELECT id FROM artifacts WHERE slug = ?').get(slug);
+  if (!a) {
+    return send(res, 404, `<!doctype html><title>Not found</title><p style="font:16px system-ui;padding:40px">No app is published at this address.</p>`,
+      { 'Content-Type': 'text/html; charset=utf-8' });
+  }
+  const art = getArtifact(a.id);
+
+  // Google decides who may use an Apps Script app; just send people there.
+  if (art.runtime === 'apps-script' && art.launch_url) {
+    res.writeHead(302, { Location: art.launch_url, 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+
+  const secure = PUBLIC_ORIGIN.startsWith('https:');
+  if (url.pathname === '/__foundry_auth') {
+    const t = verifySlug(url.searchParams.get('t'));
+    if (!t || t.s !== slug) throw httpError(400, 'This sign-in link has expired. Open the address again.');
+    const session = signSlug({ e: t.e, s: slug, x: Date.now() + 12 * 3600_000 });
+    res.writeHead(302, {
+      Location: safePath(url.searchParams.get('rd')),
+      'Set-Cookie': `${APP_COOKIE}=${session}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${secure ? '; Secure' : ''}`,
+      'Cache-Control': 'no-store',
+    });
+    return res.end();
+  }
+
+  if (TRUST_PROXY_AUTH) {
+    const raw = (/(?:^|;\s*)foundry_app=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
+    const session = verifySlug(raw);
+    if (!session || session.s !== slug) {
+      const rd = url.pathname + url.search;
+      res.writeHead(302, { Location: `${PUBLIC_ORIGIN}/go/auth?slug=${slug}&rd=${encodeURIComponent(rd)}`, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+  }
+
+  if (url.pathname !== '/') throw httpError(404, 'Not found');
+  const file = artifactDiskPath(art);
+  if (!fs.existsSync(file)) throw httpError(410, 'Artifact file missing on disk');
+  const headers = {
+    'Content-Type': 'text/html; charset=utf-8',
+    // Same opaque-origin sandbox as /raw: the app cannot read this host's
+    // cookie or act as the viewer.
+    'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads',
+    'Cache-Control': 'no-store',
+  };
+  return send(res, 200, art.kind === 'tsx' ? tsxWrapperHtml(art.title, fs.readFileSync(file, 'utf8')) : fs.readFileSync(file), headers);
+}
+
 async function handle(req, res, ctx) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   const method = req.method === 'HEAD' ? 'GET' : req.method; // Node omits the body for HEAD automatically
+
+  // A short-name host serves one card and never trusts forwarded identity:
+  // Caddy routes these hosts straight here, past oauth2-proxy.
+  const appSlug = slugFromHost(req.headers.host);
+  if (appSlug) return handleAppHost(req, res, ctx, appSlug, url);
 
   // Everything below the edge proxy is authenticated; in single-user mode this
   // resolves to a synthetic local owner and nothing changes.
@@ -826,7 +957,29 @@ async function handle(req, res, ctx) {
       is_admin: user.isAdmin,
       multi_user: TRUST_PROXY_AUTH,
       runtimes: [...RUNTIMES],
+      app_origin: appOriginTemplate(),
     });
+  }
+
+  // Is a short name free? `except` is the caller's own card, which may hold it.
+  const slugQuery = method === 'GET' && p.match(/^\/api\/slug\/([^/]+)$/);
+  if (slugQuery) {
+    ctx.route = '/api/slug/:name';
+    const problem = slugProblem(decodeURIComponent(slugQuery[1]).toLowerCase(), url.searchParams.get('except'));
+    return send(res, 200, { available: !problem, reason: problem });
+  }
+
+  // Hands a signed-in person over to a short-name host, which cannot see the
+  // main site's SSO cookie: a one-minute signed ticket it exchanges for its own.
+  if (method === 'GET' && p === '/go/auth') {
+    ctx.route = '/go/auth';
+    const slug = String(url.searchParams.get('slug') || '');
+    if (!TRUST_PROXY_AUTH || !user.email) throw httpError(400, 'Short names need the multi-user gallery');
+    if (!SLUG_RE.test(slug) || !db.prepare('SELECT 1 FROM artifacts WHERE slug = ?').get(slug)) throw httpError(404, 'No app by that name');
+    const ticket = signSlug({ e: user.email, s: slug, x: Date.now() + 60_000 });
+    const rd = safePath(url.searchParams.get('rd'));
+    res.writeHead(302, { Location: `${appOrigin(slug)}/__foundry_auth?t=${encodeURIComponent(ticket)}&rd=${encodeURIComponent(rd)}`, 'Cache-Control': 'no-store' });
+    return res.end();
   }
 
   // UI
@@ -930,6 +1083,7 @@ async function handle(req, res, ctx) {
         owner_email: ownerFor(user, fields),
         runtime: fields.runtime, launch_url: fields.launch_url ?? '',
         scopes: fields.scopes, deploy_status: fields.deploy_status, external_id: fields.external_id ?? '',
+        slug: fields.slug,
       };
       const files = parts.filter((pt) => pt.filename);
       for (const pt of files) {
@@ -957,6 +1111,7 @@ async function handle(req, res, ctx) {
         owner_email: ownerFor(user, j),
         runtime: j.runtime, launch_url: j.launch_url ?? '',
         scopes: j.scopes, deploy_status: j.deploy_status, external_id: j.external_id ?? '',
+        slug: j.slug,
       };
       if (j.url) imported.push(await importFromUrl(j.url, common));
       else if (j.html) imported.push(createArtifact({ html: j.html, ...common, source: j.source || 'api-import' }));
@@ -996,10 +1151,11 @@ async function handle(req, res, ctx) {
       const scopes = 'scopes' in body ? normalizeScopes(body.scopes) : a.scopes;
       const deployStatus = 'deploy_status' in body ? normalizeDeployStatus(body.deploy_status) : a.deploy_status;
       const externalId = 'external_id' in body ? String(body.external_id) : a.external_id;
+      const slug = 'slug' in body ? normalizeSlug(body.slug, a.id) : a.slug;
       db.prepare(`UPDATE artifacts SET title=?, tags=?, notes=?, runtime=?, launch_url=?,
-                                       scopes=?, deploy_status=?, external_id=?, updated_at=? WHERE id=?`)
+                                       scopes=?, deploy_status=?, external_id=?, slug=?, updated_at=? WHERE id=?`)
         .run(title, JSON.stringify(tags), notes, runtime, launchUrl,
-             JSON.stringify(scopes), deployStatus, externalId, new Date().toISOString(), a.id);
+             JSON.stringify(scopes), deployStatus, externalId, slug, new Date().toISOString(), a.id);
       return send(res, 200, getArtifact(a.id));
     }
 

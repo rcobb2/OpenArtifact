@@ -16,8 +16,11 @@ services:
     ports: !override
       - "127.0.0.1:4747:4747"
     environment:
-      # Site address: plain HTTP on :4747, no certificate.
-      FOUNDRY_HOST: "http://:4747"
+      # Site address: plain HTTP on :4747, any host, no certificate. That
+      # includes <name>.localhost:4747 for short names (Chrome and Firefox
+      # resolve *.localhost to this machine; Safari does not).
+      FOUNDRY_SITES: "http://:4747"
+      FOUNDRY_APEX: "localhost"
       CADDY_TLS: ""
     networks: !override
       foundry_net:
@@ -28,6 +31,11 @@ services:
       - "host.docker.internal:host-gateway"
     depends_on: !override
       - dex
+
+  openartifact:
+    environment:
+      FOUNDRY_APEX: "localhost"
+      PUBLIC_ORIGIN: "http://localhost:4747"
 
   dex:
     environment:

@@ -368,7 +368,9 @@ function selectVersion(v) {
   $('#livebar').classList.toggle('on', Boolean(app));
   $('#livebar').innerHTML = app
     ? `Live as a Google app (version ${app.version}${app.bound_to ? ', inside its sheet: sharing the sheet shares the app' : ''}). `
-      + `<a href="${esc(app.launch_url)}" target="_blank" rel="noopener">Open \u2197</a>`
+      + (shortUrl(S.project.slug)
+        ? `<a href="${esc(shortUrl(S.project.slug))}" target="_blank" rel="noopener">${esc(shortUrl(S.project.slug).replace(/^https?:\/\//, ''))} \u2197</a>`
+        : `<a href="${esc(app.launch_url)}" target="_blank" rel="noopener">Open \u2197</a>`)
       + (app.version !== v?.n ? ' \u00b7 This preview is a newer version than what\u2019s live.' : '')
     : '';
   const bad = v && v.check && !v.check.ok;
@@ -590,17 +592,20 @@ $('#saveBtn').onclick = async () => {
   try {
     const body = { version: S.version.n, title: S.project.title };
     let r;
-    try { r = await post(`/studio/api/projects/${S.project.id}/save`, body); }
+    try { r = await withSlug(`/studio/api/projects/${S.project.id}/save`, body); }
     catch (err) {
       if (!err.data?.needs_confirm) throw err;
       const names = err.data.sources.map((x) => x.name).join(', ');
       if (!confirm(`This version was built with data from: ${names}.\n\nSaving puts a copy of that data in the gallery, `
         + 'where others can see it, whatever the files\u2019 own sharing is. Save anyway?')) return;
-      r = await post(`/studio/api/projects/${S.project.id}/save`, { ...body, confirm_data: true });
+      r = await withSlug(`/studio/api/projects/${S.project.id}/save`, { ...body, confirm_data: true });
     }
+    if (!r) return;
+    S.project.slug = r.slug;
     S.project.gallery_id = r.gallery_id;
     $('#saveBtn').textContent = 'Update in gallery';
-    toast(`Saved version ${r.version} to the gallery. <a href="/share/${esc(r.gallery_id)}" target="_blank" rel="noopener">Open ↗</a>`);
+    const where = shortUrl(r.slug) || `/share/${r.gallery_id}`;
+    toast(`Saved version ${r.version} to the gallery. <a href="${esc(where)}" target="_blank" rel="noopener">Open \u2197</a>`);
   } catch (err) {
     toast(esc(err.message) + (err.data?.errors ? '<br>' + err.data.errors.map(esc).join('<br>') : ''), true);
   } finally {
@@ -619,10 +624,13 @@ $('#publishBtn').onclick = async () => {
   $('#publishBtn').disabled = true;
   $('#publishBtn').textContent = 'Publishing\u2026';
   try {
-    const r = await post(`/studio/api/projects/${S.project.id}/publish`, { version: S.version.n });
+    const r = await withSlug(`/studio/api/projects/${S.project.id}/publish`, { version: S.version.n });
+    if (!r) return;
     S.project.app = r;
     S.project.gallery_id = r.gallery_id;
-    toast(`${r.updated ? 'Updated' : 'Published'}: version ${r.version} is live. <a href="${esc(r.launch_url)}" target="_blank" rel="noopener">Open \u2197</a>`);
+    S.project.slug = r.slug;
+    const where = shortUrl(r.slug) || r.launch_url;
+    toast(`${r.updated ? 'Updated' : 'Published'}: version ${r.version} is live at <a href="${esc(where)}" target="_blank" rel="noopener">${esc(where.replace(/^https?:\/\//, ''))} \u2197</a>`);
   } catch (err) {
     if (err.data?.link_url) {
       toast(esc(err.message) + ` <a href="${esc(err.data.link_url)}">Allow it \u2192</a>`, true);
@@ -633,6 +641,30 @@ $('#publishBtn').onclick = async () => {
     selectVersion(S.version);
   }
 };
+
+/** Ask for the build's short address; '' means none, null means cancelled. */
+function askSlug(problem = '') {
+  const origin = S.project.app_origin;
+  if (!origin) return S.project.slug || '';
+  const guess = S.project.slug || S.project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  const answer = prompt((problem ? problem + '\n\n' : '')
+    + `Short address for this app (letters, digits, dashes). Leave empty for none.\n${origin.replace('{name}', '\u2026')}`, guess);
+  return answer === null ? null : answer.trim().toLowerCase();
+}
+const shortUrl = (slug) => (slug && S.project.app_origin ? S.project.app_origin.replace('{name}', slug) : '');
+
+/** POST a save/publish, re-asking for the short name while it is taken or invalid. */
+async function withSlug(path, body) {
+  let slug = askSlug();
+  for (;;) {
+    if (slug === null) return null;
+    try { return await post(path, { ...body, slug }); }
+    catch (err) {
+      if (err.data?.field !== 'slug') throw err;
+      slug = askSlug(err.message);
+    }
+  }
+}
 
 // ---------------------------------------------------------------- router
 function route() {

@@ -316,6 +316,19 @@ const asBrowser = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.mcp}$
   ...opts, headers: { 'X-Forwarded-Email': email, ...(opts.headers || {}) },
 });
 
+/** A raw request to the gallery with a chosen Host header (fetch won't set Host). */
+function hostGet(host, pathAndQuery, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: PORTS.gallery, path: pathAndQuery, method: 'GET', headers: { Host: host, ...headers } }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 let rpcId = 0;
 async function mcp(token, method, params) {
   const resp = await fetch(`http://localhost:${PORTS.mcp}/mcp`, {
@@ -353,6 +366,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     PORT: String(PORTS.gallery), DATA_DIR: path.join(tmp, 'gallery'),
     TRUST_PROXY_AUTH: '1', INTERNAL_API_TOKEN: GALLERY_TOKEN,
     FOUNDRY_ADMINS: 'admin@colgate.edu',
+    FOUNDRY_APEX: 'localhost', PUBLIC_ORIGIN: `http://localhost:${PORTS.gallery}`,
   }, repo);
 
   const mcpProc = startProc('mcp', path.join(__dirname, 'server.js'), {
@@ -892,6 +906,65 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const none = buildAppsScript({ title: 'X', owner: 'a@colgate.edu' }, { html: '<p>x</p>' });
       check('an app with no data asks for no Google scopes', JSON.stringify(none.scopes) === '[]'
         && !/enabledAdvancedServices/.test(none.files['appsscript.json']));
+    }
+
+    console.log('\nshort names');
+    {
+      const agentAs = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.agentMcp}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const G_HOST = (slug) => `${slug}.localhost:${PORTS.gallery}`;
+
+      // A live Google app at a short name: a plain redirect, Google decides access.
+      const { id: appId } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      await studioTurn('erin@colgate.edu', appId, 'attach my sheet', PORTS.agentMcp);
+      const pub = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${appId}/publish`, { method: 'POST', body: '{"slug":"Budget-App"}' })).json();
+      check('publishing with a short name records it (lowercased)', pub.slug === 'budget-app', JSON.stringify(pub));
+      const go = await hostGet(G_HOST('budget-app'), '/');
+      check('a Google app\'s short name redirects to its Google URL', go.status === 302 && go.headers.location === pub.launch_url);
+      const list = await (await agentAs('erin@colgate.edu', '/studio/api/projects')).json();
+      check('the Studio knows the short-address pattern', list.app_origin === `http://{name}.localhost:${PORTS.agentMcp}`, list.app_origin);
+
+      // A plain artifact at a short name: signed-in people only, via a handoff.
+      // Gina's earlier build: version 2 is the clean one.
+      const saved = await (await asJson('gina@colgate.edu', `/studio/api/projects/${studioId}/save`, { slug: 'hello', version: 2 })).json();
+      check('saving a snapshot with a short name', saved.slug === 'hello', JSON.stringify(saved));
+      const anon = await hostGet(G_HOST('hello'), '/');
+      check('without a session, a short name sends you to sign in on the main site',
+        anon.status === 302 && anon.headers.location === `http://localhost:${PORTS.gallery}/go/auth?slug=hello&rd=%2F`, anon.headers.location);
+      const forged = await hostGet(G_HOST('hello'), '/', { 'X-Forwarded-Email': 'gina@colgate.edu' });
+      check('a forged identity header on a short-name host is ignored', forged.status === 302);
+      const hand = await fetch(`http://localhost:${PORTS.gallery}/go/auth?slug=hello&rd=%2F`, {
+        headers: { 'X-Forwarded-Email': 'gina@colgate.edu' }, redirect: 'manual' });
+      const back = new URL(hand.headers.get('location') || 'http://x');
+      check('the main site hands over with a short-lived ticket', hand.status === 302 && back.host === G_HOST('hello')
+        && back.pathname === '/__foundry_auth' && back.searchParams.get('t'));
+      const auth = await hostGet(G_HOST('hello'), back.pathname + back.search);
+      const cookie = (auth.headers['set-cookie'] || [''])[0].split(';')[0];
+      check('the ticket becomes an HttpOnly cookie for that host only',
+        auth.status === 302 && auth.headers.location === '/' && /^foundry_app=/.test(cookie)
+        && /HttpOnly/.test(auth.headers['set-cookie'][0]) && !/Domain=/i.test(auth.headers['set-cookie'][0]));
+      const page = await hostGet(G_HOST('hello'), '/', { Cookie: cookie });
+      check('with it, the app is served in the opaque sandbox', page.status === 200 && /sandbox allow-scripts/.test(page.headers['content-security-policy'] || ''));
+      const other = await hostGet(G_HOST('budget-app'), '/', { Cookie: cookie });
+      check('(Google apps redirect regardless)', other.status === 302);
+      const reuse = await hostGet(G_HOST('hello'), back.pathname + back.search.replace(/t=[^&]+/, 't=' + encodeURIComponent(back.searchParams.get('t').replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')))));
+      check('a tampered ticket is refused', reuse.status === 400);
+      const missing = await hostGet(G_HOST('nope'), '/');
+      check('an unknown short name is a 404', missing.status === 404);
+
+      // Names are unique, validated, and a clash keeps the existing card.
+      const { id: otherId } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      await studioTurn('erin@colgate.edu', otherId, 'a page', PORTS.agentMcp);
+      const clash = await agentAs('erin@colgate.edu', `/studio/api/projects/${otherId}/save`, { method: 'POST', body: '{"slug":"hello"}' });
+      const cb = await clash.json();
+      check('a taken short name is refused, pointing at the field', clash.status === 409 && cb.field === 'slug' && /taken/.test(cb.error));
+      const reserved = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${otherId}/save`, { method: 'POST', body: '{"slug":"api"}' })).json();
+      check('reserved names are refused', /reserved/.test(reserved.error || ''), JSON.stringify(reserved));
+      const still = await hostGet(G_HOST('hello'), '/', { Cookie: cookie });
+      check('and the existing app keeps its address', still.status === 200);
+      const keep = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${appId}/publish`, { method: 'POST', body: '{}' })).json();
+      check('republishing keeps the short name', keep.slug === 'budget-app' && keep.updated === true, JSON.stringify(keep));
     }
 
     console.log('\nlinking: Docs connector');

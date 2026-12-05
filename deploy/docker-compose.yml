@@ -20,6 +20,8 @@ services:
       - "443:443"
     environment:
       FOUNDRY_HOST: "${FOUNDRY_HOST:?set FOUNDRY_HOST in .env}"
+      FOUNDRY_SITES: "${FOUNDRY_HOST}${TLS_CERT_FILE:+, *.${FOUNDRY_HOST}}"
+      FOUNDRY_APEX: "${FOUNDRY_HOST}"
       CADDY_GLOBAL_OPTIONS: "${ACME_EMAIL:+email ${ACME_EMAIL}}"
       CADDY_TLS: "${TLS_CERT_FILE:+tls /certs/${TLS_CERT_FILE} /certs/${TLS_KEY_FILE:?set TLS_KEY_FILE with TLS_CERT_FILE}}"
     volumes:
@@ -111,6 +113,10 @@ services:
       FOUNDRY_ADMINS: "${FOUNDRY_ADMINS:-}"
       INTERNAL_API_TOKEN: "${PUBLISHER_INTERNAL_TOKEN:?}"
       LAUNCH_URL_HOSTS: "${LAUNCH_URL_HOSTS:-script.google.com}"
+      # Short names: <name>.FOUNDRY_APEX serves one app; sign-in is handed over
+      # from PUBLIC_ORIGIN with tickets signed by INTERNAL_API_TOKEN.
+      FOUNDRY_APEX: "${FOUNDRY_HOST}"
+      PUBLIC_ORIGIN: "https://${FOUNDRY_HOST}"
     volumes:
       - gallery_data:/data
     networks:

@@ -127,7 +127,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
 
 // ------------------------------------------------------------------ gallery
 /** Create the gallery card for a published app, as its owner. */
-async function galleryPublish({ ownerEmail, title, description, runtime, scopes, launchUrl, bundle, externalId, deployStatus, tags, folder }) {
+async function galleryPublish({ ownerEmail, title, description, runtime, scopes, launchUrl, bundle, externalId, deployStatus, tags, folder, slug }) {
   const resp = await fetch(`${GALLERY}/api/import`, {
     method: 'POST',
     headers: {
@@ -146,6 +146,7 @@ async function galleryPublish({ ownerEmail, title, description, runtime, scopes,
       launch_url: launchUrl || '',
       deploy_status: deployStatus,
       external_id: externalId || '',
+      ...(slug ? { slug } : {}),
       source: 'colgate-publisher-mcp',
     }),
   });
@@ -567,6 +568,15 @@ const handleStudio = createStudio({
   gallery: {
     publish: (card) => galleryPublish({ ...card, folder: 'Foundry/Studio' }),
     remove: galleryDelete,
+    /** null when free (or held by `except`), else the reason. */
+    async slugProblem(slug, except) {
+      const resp = await fetch(`${GALLERY}/api/slug/${encodeURIComponent(slug)}${except ? `?except=${except}` : ''}`, {
+        headers: { Authorization: `Bearer ${INTERNAL_API_TOKEN}` },
+      });
+      const body = await resp.json().catch(() => ({}));
+      return resp.ok ? body.reason || null : `Could not check the name (HTTP ${resp.status}).`;
+    },
+    appOrigin: `${PUBLIC_SCHEME}://{name}.${FOUNDRY_HOST}`,
   },
   // Read per request in demo/dev so edits show up; it is small.
   studioPage: () => fs.readFileSync(STUDIO_HTML, 'utf8'),

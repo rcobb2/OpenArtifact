@@ -9,7 +9,10 @@
 	{$CADDY_GLOBAL_OPTIONS}
 }
 
-{$FOUNDRY_HOST} {
+# FOUNDRY_SITES is the main host, plus *.<host> for short names when the
+# CertiNext UCC is mounted (a wildcard needs that cert; ACME HTTP-01 cannot
+# issue one). Compose builds it.
+{$FOUNDRY_SITES} {
 	# "tls <cert> <key>" when TLS_CERT_FILE is set (the CertiNext UCC mounted
 	# at /certs), or nothing, which falls back to an automatic ACME certificate.
 	{$CADDY_TLS}
@@ -37,6 +40,15 @@
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		-Server
+	}
+
+	# Short names: <name>.<FOUNDRY_APEX> is one published app. The gallery
+	# serves it and handles sign-in for that host itself (Apps Script apps
+	# just redirect to Google), so it bypasses oauth2-proxy. Identity headers
+	# were already stripped above, and the gallery ignores them on these hosts.
+	@app_host header_regexp app_host Host ^[a-z0-9-]+\.{$FOUNDRY_APEX}(:[0-9]+)?$
+	handle @app_host {
+		reverse_proxy openartifact:4747
 	}
 
 	# Dex OIDC broker: discovery, auth, token, connector callbacks.

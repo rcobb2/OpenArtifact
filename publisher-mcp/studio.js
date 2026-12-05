@@ -646,6 +646,14 @@ async function readSse(body, onEvent) {
   }
 }
 
+/** The short name for this save or publish: the one asked for, else the build's own. */
+async function chooseSlug(gallery, project, requested) {
+  const slug = requested === undefined ? (project.slug || null) : (String(requested || '').trim().toLowerCase() || null);
+  if (!slug) return { slug: null };
+  const problem = await gallery.slugProblem(slug, project.gallery_id);
+  return problem ? { problem } : { slug };
+}
+
 // ---------------------------------------------------------------------- HTTP
 /**
  * Routes, all under /studio:
@@ -764,6 +772,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
     if (p === '/studio/api/projects' && req.method === 'GET') {
       return json(res, 200, {
         configured, model: MODEL || null, agent: agentMode, projects: listFor(email),
+        app_origin: gallery.appOrigin || null,
         connectors: { docs: Boolean(google?.hasDocs(email)) },
       });
     }
@@ -791,6 +800,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
     if (!m[2] && req.method === 'GET') {
       return json(res, 200, {
         ...summary(project), messages: project.messages, app: project.app || null,
+        slug: project.slug || null, app_origin: gallery.appOrigin || null,
         connectors: { docs: Boolean(google?.hasDocs(email)), connect_docs_url: google?.connectDocsUrl(email, `/studio#${project.id}`) },
         versions: project.versions.map((v) => shown(v, project)),
         datasets: datasetSummary(project),
@@ -865,17 +875,21 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
           needs_confirm: true, sources: v.sources,
         });
       }
+      const chosen = await chooseSlug(gallery, project, body.slug);
+      if (chosen.problem) return json(res, 409, { error: chosen.problem, field: 'slug' });
       if (project.gallery_id) await gallery.remove(project.gallery_id);
       const card = await gallery.publish({
+        slug: chosen.slug,
         ownerEmail: email, title: String(body.title || project.title).slice(0, 120),
         description: String(body.description || ''), runtime: 'static-preview',
         scopes: [], launchUrl: '', bundle: withData(v.html, project), externalId: `studio:${project.id}`,
         deployStatus: 'none', tags: ['studio'],
       });
       project.gallery_id = card.id;
+      project.slug = chosen.slug;
       project.updated_at = new Date().toISOString();
       save(project);
-      return json(res, 200, { gallery_id: card.id, version: v.n });
+      return json(res, 200, { gallery_id: card.id, version: v.n, slug: chosen.slug });
     }
 
     if (m[2] === '/publish' && req.method === 'POST') {
@@ -891,6 +905,8 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
       }
       const problems = publishProblems(project, v);
       if (problems.length) return json(res, 422, { error: 'This version can\u2019t be published yet.', errors: problems });
+      const chosen = await chooseSlug(gallery, project, body.slug);
+      if (chosen.problem) return json(res, 409, { error: chosen.problem, field: 'slug' });
 
       const built = buildAppsScript(project, v);
       let result;
@@ -908,9 +924,10 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         ownerEmail: email, title: project.title, description: String(body.description || ''),
         runtime: 'apps-script', scopes: built.scopes, launchUrl: result.launchUrl,
         bundle: built.files['index.html'], externalId: result.scriptId, deployStatus: 'deployed',
-        tags: ['studio'],
+        tags: ['studio'], slug: chosen.slug,
       });
       project.gallery_id = card.id;
+      project.slug = chosen.slug;
       project.app = {
         script_id: result.scriptId, launch_url: result.launchUrl, version: v.n,
         script_version: result.versionNumber,
@@ -920,7 +937,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
       };
       project.updated_at = project.app.published_at;
       save(project);
-      return json(res, 200, { ...project.app, gallery_id: card.id, updated: Boolean(result.updated) });
+      return json(res, 200, { ...project.app, gallery_id: card.id, slug: chosen.slug, updated: Boolean(result.updated) });
     }
 
     return json(res, 405, { error: 'Method not allowed' });
