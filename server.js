@@ -97,6 +97,30 @@ db.exec(`
   );
 `);
 db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+/**
+ * Outside servers apps may call (fetch, XHR, WebSocket). Apps are blocked
+ * from every host not approved here; people ask from the Studio and an admin
+ * decides. One row per host; approval applies to every app.
+ */
+db.exec(`CREATE TABLE IF NOT EXISTS network_hosts (
+  host TEXT PRIMARY KEY,
+  status TEXT NOT NULL,            -- pending | approved | denied
+  reason TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '',
+  apps TEXT NOT NULL DEFAULT '[]', -- [{title, build, by}]
+  requested_at TEXT NOT NULL,
+  decided_by TEXT NOT NULL DEFAULT '',
+  decided_at TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT ''
+)`);
+
+const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/;
+const approvedHosts = () => db.prepare("SELECT host FROM network_hosts WHERE status = 'approved' ORDER BY host").all().map((r) => r.host);
+/** The connect-src every app runs under: nothing outside but approved hosts. */
+const connectSrc = () => ["connect-src 'self' blob: data:", ...approvedHosts().map((h) => `https://${h}`)].join(' ');
+/** CSP for stored HTML: opaque-origin sandbox, outside requests limited. */
+const storedCsp = () => `sandbox allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads; ${connectSrc()}`;
+const networkRow = (r) => ({ ...r, apps: JSON.parse(r.apps || '[]') });
 
 /** Add a column to `artifacts` if it isn't there yet. Idempotent, so every
  *  startup safely migrates vaults created by any earlier version. */
@@ -1003,7 +1027,7 @@ async function handleAppHost(req, res, ctx, slug, url) {
     'Content-Type': 'text/html; charset=utf-8',
     // Same opaque-origin sandbox as /raw: the app cannot read this host's
     // cookie or act as the viewer.
-    'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads',
+    'Content-Security-Policy': storedCsp(),
     'Cache-Control': 'no-store',
   };
   return send(res, 200, art.kind === 'tsx' ? tsxWrapperHtml(art.title, fs.readFileSync(file, 'utf8')) : fs.readFileSync(file), headers);
@@ -1035,7 +1059,74 @@ async function handle(req, res, ctx) {
       runtimes: [...RUNTIMES],
       app_origin: appOriginTemplate(),
       google: TRUST_PROXY_AUTH ? GOOGLE_BROWSER : null,
+      network_pending: user.isAdmin
+        ? db.prepare("SELECT COUNT(*) AS n FROM network_hosts WHERE status = 'pending'").get().n : 0,
     });
+  }
+
+  // ------------------------------------------------- outside servers (network)
+  // The policy apps run under, and requests for review. Everyone may read the
+  // approved list; admins see every request, others only their own.
+  if (method === 'GET' && p === '/api/network') {
+    ctx.route = '/api/network';
+    const rows = db.prepare('SELECT * FROM network_hosts ORDER BY requested_at DESC').all().map(networkRow);
+    return send(res, 200, {
+      approved: approvedHosts(),
+      connect_src: connectSrc(),
+      requests: user.isAdmin ? rows : rows.filter((r) => r.requested_by === user.email || r.apps.some((a) => a.by === user.email)),
+    });
+  }
+  // From the Studio (publisher-mcp), on behalf of a signed-in person.
+  if (method === 'POST' && p === '/api/network/requests') {
+    ctx.route = '/api/network/requests';
+    if (!user.isService) throw httpError(403, 'Requests come from the Studio');
+    const j = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+    const host = String(j.host || '').trim().toLowerCase();
+    const by = String(j.email || '').trim().toLowerCase();
+    if (!HOST_RE.test(host)) throw httpError(400, 'Not a host name');
+    if (!by) throw httpError(400, 'Who is asking?');
+    const app = { title: String(j.app_title || '').slice(0, 120), build: String(j.build_id || '').slice(0, 32), by };
+    const reason = String(j.reason || '').trim().slice(0, 1000);
+    const now = new Date().toISOString();
+    const row = db.prepare('SELECT * FROM network_hosts WHERE host = ?').get(host);
+    if (!row) {
+      db.prepare(`INSERT INTO network_hosts (host, status, reason, requested_by, apps, requested_at)
+                  VALUES (?, 'pending', ?, ?, ?, ?)`).run(host, reason, by, JSON.stringify([app]), now);
+    } else {
+      const apps = JSON.parse(row.apps || '[]').filter((a) => !(a.build === app.build && a.by === by));
+      apps.push(app);
+      // A new ask after a denial goes back to review, with the new reason.
+      const reopen = row.status === 'denied';
+      db.prepare(`UPDATE network_hosts SET apps = ?, status = ?, reason = ?, requested_by = ?, requested_at = ?
+                  WHERE host = ?`).run(JSON.stringify(apps.slice(-50)), reopen ? 'pending' : row.status,
+        reopen || !row.reason ? reason : row.reason, reopen ? by : row.requested_by, reopen ? now : row.requested_at, host);
+    }
+    return send(res, 200, networkRow(db.prepare('SELECT * FROM network_hosts WHERE host = ?').get(host)));
+  }
+  // Admins decide: approve, deny, or revoke (back to denied).
+  const decide = method === 'POST' && p.match(/^\/api\/network\/hosts\/([^/]+)$/);
+  if (decide) {
+    ctx.route = '/api/network/hosts/:host';
+    if (user.isService || !user.isAdmin) throw httpError(403, 'Administrators only');
+    const host = decodeURIComponent(decide[1]).toLowerCase();
+    const j = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+    if (!['approved', 'denied'].includes(j.status)) throw httpError(400, 'status must be approved or denied');
+    if (!HOST_RE.test(host)) throw httpError(400, 'Not a host name');
+    const now = new Date().toISOString();
+    const exists = db.prepare('SELECT 1 FROM network_hosts WHERE host = ?').get(host);
+    if (!exists) {
+      // Admins may also approve a host ahead of any request.
+      db.prepare(`INSERT INTO network_hosts (host, status, requested_by, requested_at) VALUES (?, 'pending', ?, ?)`).run(host, user.email, now);
+    }
+    db.prepare('UPDATE network_hosts SET status = ?, decided_by = ?, decided_at = ?, note = ? WHERE host = ?')
+      .run(j.status, user.email, now, String(j.note || '').slice(0, 500), host);
+    return send(res, 200, networkRow(db.prepare('SELECT * FROM network_hosts WHERE host = ?').get(host)));
+  }
+  if (method === 'GET' && p === '/admin/network') {
+    ctx.route = '/admin/network';
+    if (!user.isAdmin || user.isService) throw httpError(403, 'Administrators only');
+    return send(res, 200, fs.readFileSync(path.join(__dirname, 'public', 'admin-network.html')),
+      { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   }
 
   // Is a short name free? `except` is the caller's own card, which may hold it.
@@ -1254,7 +1345,7 @@ async function handle(req, res, ctx) {
     if (!fs.existsSync(file)) throw httpError(410, 'Artifact file missing on disk');
     const headers = {
       'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads',
+      'Content-Security-Policy': storedCsp(),
       'Cache-Control': 'no-store',
     };
     if (url.searchParams.get('download') === '1') {

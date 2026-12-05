@@ -433,6 +433,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     PORT: String(PORTS.mcp),
     FOUNDRY_HOST: `localhost:${PORTS.mcp}`,
     GALLERY_INTERNAL_URL: `http://localhost:${PORTS.gallery}`,
+    STUDIO_NET_TTL_MS: '0',
     INTERNAL_API_TOKEN: GALLERY_TOKEN,
     DEX_ISSUER: ISSUER,
     MCP_CLIENT_ID: AUDIENCE,
@@ -455,6 +456,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     PORT: String(PORTS.agentMcp),
     FOUNDRY_HOST: `localhost:${PORTS.agentMcp}`, PUBLIC_SCHEME: 'http',
     GALLERY_INTERNAL_URL: `http://localhost:${PORTS.gallery}`,
+    STUDIO_NET_TTL_MS: '0',
     INTERNAL_API_TOKEN: GALLERY_TOKEN, DEX_ISSUER: ISSUER, MCP_CLIENT_ID: AUDIENCE,
     ALLOWED_EMAIL_DOMAIN: 'colgate.edu',
     TOKEN_ENCRYPTION_KEY: tokenKey, TOKEN_DATA_DIR: path.join(tmp, 'mcp-agent'),
@@ -918,6 +920,8 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('Code.gs reads each attached range live and does not allow framing',
         /function getDataset\(name\)/.test(files.Code || '') && files.Code.includes(SHEET_ID) && files.Code.includes("'Shifts'!A:E")
         && !/setXFrameOptionsMode/.test(files.Code) && /Ask erin@colgate\.edu to share it/.test(files.Code));
+      check('the published page limits outside requests, ahead of the helper',
+        /<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:[^"]*"><script id="foundry-runtime">/.test(files.index || ''), (files.index || '').slice(0, 300));
       check('the published page has the helper but no data snapshot',
         /id="foundry-runtime"/.test(files.index || '') && !/<script type="application\/json" id="foundry-data-/.test(files.index || '<script type="application/json" id="foundry-data-'));
       const cards = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?owner=erin@colgate.edu&runtime=apps-script`,
@@ -1105,6 +1109,55 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         !broken.ok && /syntax error in script 1, line 1: .*Near: .*\(blank\)/.test(broken.errors[0]), JSON.stringify(broken));
       const fine = checkArtifact('<!doctype html><script>let a = 1;</script><script type="module">import x from "./y.js";</script><script type="application/json">{"a":</script>');
       check('valid scripts, modules and data blocks pass', fine.ok, JSON.stringify(fine));
+    }
+
+    console.log('\nstudio: outside servers need an admin');
+    {
+      const gal = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.gallery}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const { id } = await (await asJson('ivy@colgate.edu', '/studio/api/projects', { prompt: 'weather' })).json();
+      const before = await (await asBrowser('ivy@colgate.edu', `/studio/api/projects/${studioId}`.replace(studioId, id))).json();
+      check('nothing is approved to start with', JSON.stringify(before.network) === '[]');
+      const noWhy = await asJson('ivy@colgate.edu', `/studio/api/projects/${id}/network`, { host: 'api.weather.gov' });
+      check('a request needs a reason', noWhy.status === 400);
+      const bad = await asJson('ivy@colgate.edu', `/studio/api/projects/${id}/network`, { host: 'not a host', reason: 'x' });
+      check('a request needs a real host name', bad.status === 400);
+      const r = await (await asJson('ivy@colgate.edu', `/studio/api/projects/${id}/network`, { host: 'API.weather.gov', reason: 'Forecast for commencement' })).json();
+      check('asking records it as pending', JSON.stringify(r.network) === '[{"host":"api.weather.gov","status":"pending","note":""}]', JSON.stringify(r));
+      const mine = await (await gal('ivy@colgate.edu', '/api/network')).json();
+      check('the requester sees their request; nothing is approved yet',
+        mine.requests.length === 1 && mine.requests[0].reason === 'Forecast for commencement' && mine.approved.length === 0);
+      check('others don\'t see it', (await (await gal('hank@colgate.edu', '/api/network')).json()).requests.length === 0);
+      const me = await (await gal('admin@colgate.edu', '/api/me')).json();
+      check('admins see a pending count', me.network_pending === 1);
+      check('only admins decide', (await gal('ivy@colgate.edu', '/api/network/hosts/api.weather.gov', { method: 'POST', body: '{"status":"approved"}' })).status === 403);
+      check('the review page is for admins', (await gal('ivy@colgate.edu', '/admin/network')).status === 403
+        && (await gal('admin@colgate.edu', '/admin/network')).status === 200);
+
+      // Before approval: every way an app runs blocks it.
+      const raw0 = await gal('gina@colgate.edu', `/raw/${(await (await gal('gina@colgate.edu', '/api/artifacts?owner=gina@colgate.edu')).json())[0].id}`);
+      check('gallery copies run under connect-src limited to self',
+        /sandbox allow-scripts/.test(raw0.headers.get('content-security-policy')) && /connect-src 'self' blob: data:$/.test(raw0.headers.get('content-security-policy')),
+        raw0.headers.get('content-security-policy'));
+
+      const ok = await (await gal('admin@colgate.edu', '/api/network/hosts/api.weather.gov', { method: 'POST', body: '{"status":"approved","note":"Public NWS API"}' })).json();
+      check('an admin approves it', ok.status === 'approved' && ok.decided_by === 'admin@colgate.edu');
+      const after = await (await asBrowser('ivy@colgate.edu', `/studio/api/projects/${id}`)).json();
+      check('the Studio shows the decision', after.network[0]?.status === 'approved' && after.network[0].note === 'Public NWS API');
+      const raw1 = await gal('gina@colgate.edu', new URL(raw0.url).pathname);
+      check('gallery copies allow it right away', / https:\/\/api\.weather\.gov$/.test(raw1.headers.get('content-security-policy')));
+      const { checkArtifact } = require('./studio.js');
+      const prev = await (await asBrowser('gina@colgate.edu', `/studio/api/projects/${studioId}`)).json();
+      check('the preview carries the same policy as a meta tag, before any app script',
+        /^<!doctype html><html><head>\s*<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data: https:\/\/api\.weather\.gov">\s*<script id="foundry-runtime">/i
+          .test(prev.versions.at(-1).html.replace(/<head><title>[^<]*<\/title>/i, '<head>')) || /<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data: https:\/\/api\.weather\.gov">\s*<script id="foundry-runtime">/.test(prev.versions.at(-1).html),
+        prev.versions.at(-1).html.slice(0, 300));
+      check('and reports blocked requests to the Studio', /securitypolicyviolation/.test(prev.versions.at(-1).html) && checkArtifact(prev.versions.at(-1).html) !== null);
+      const revoke = await (await gal('admin@colgate.edu', '/api/network/hosts/api.weather.gov', { method: 'POST', body: '{"status":"denied"}' })).json();
+      check('an admin can revoke it', revoke.status === 'denied' && (await (await gal('ivy@colgate.edu', '/api/network')).json()).approved.length === 0);
+      const again = await (await asJson('ivy@colgate.edu', `/studio/api/projects/${id}/network`, { host: 'api.weather.gov', reason: 'Still need it' })).json();
+      check('asking again after a denial goes back to review', again.network[0].status === 'pending');
     }
 
     console.log('\nstudio: name and address');

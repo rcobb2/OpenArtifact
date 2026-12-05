@@ -169,6 +169,16 @@
   .livebar { display: none; padding: 7px 14px; background: rgba(93,228,199,.06); color: var(--ok); font-size: 12px; border-bottom: 1px solid rgba(93,228,199,.25); }
   .livebar.on { display: block; }
   .livebar a { color: inherit; }
+  .netbar { display: none; padding: 7px 14px; background: rgba(248,113,113,.06); color: var(--dim); font-size: 12px; border-bottom: 1px solid rgba(248,113,113,.25); }
+  .netbar.on { display: block; }
+  .netbar .n { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 0; }
+  .netbar b { color: var(--text); }
+  .netbar .why { flex: 1; min-width: 200px; font-size: 12px; padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
+  .netbar .why:focus { outline: 0; border-color: var(--accent); }
+  .netbar .btn { font-size: 12px; padding: 3px 9px; }
+  .netbar .pending { color: var(--warn); }
+  .netbar .denied { color: var(--danger); }
+  .netbar .approved { color: var(--ok); }
   .databar a { color: inherit; }
   .canvas { flex: 1; min-height: 0; display: flex; justify-content: center; background: var(--panel); overflow: auto; }
   .canvas iframe { border: 0; background: #fff; width: 100%; height: 100%; }
@@ -271,6 +281,7 @@
     <div class="checkbar" id="checkbar"><ul id="checkList"></ul><button class="btn" id="fixBtn">Fix it</button></div>
     <div class="databar" id="databar"></div>
     <div class="livebar" id="livebar"></div>
+    <div class="netbar" id="netbar"></div>
     <div class="canvas" id="canvas"></div>
   </div>
 </section>
@@ -359,6 +370,8 @@ async function openProject(id) {
   catch { location.hash = ''; return; }
   S.project = p;
   S.project.datasets = p.datasets || [];
+  S.blocked = new Set();
+  renderNet();
   renderConnectors(p.connectors);
   $('#home').hidden = true;
   $('#work').classList.add('on');
@@ -658,6 +671,60 @@ function finishTurn(bubble, status, data) {
     const known = S.project.versions.find((x) => x.n === data.version.n);
     if (known) { Object.assign(known, data.version); selectVersion(known); }
     else addVersion(bubble, data.version);
+  }
+}
+
+// ------------------------------------------------------- outside servers
+/**
+ * Apps can only send requests to servers a Foundry admin approved. When the
+ * preview blocks one, its runtime tells us the host; the person can then ask
+ * for it, with a reason, and see the decision here.
+ */
+addEventListener('message', (e) => {
+  const frame = $('#canvas iframe');
+  if (!frame || e.source !== frame.contentWindow || e.data?.foundry !== 'blocked-request') return;
+  let host;
+  try { host = new URL(e.data.url).hostname.toLowerCase(); } catch { return; }
+  if (!host || S.blocked.has(host)) return;
+  S.blocked.add(host);
+  renderNet();
+});
+
+function renderNet() {
+  const asked = new Map((S.project.network || []).map((n) => [n.host, n]));
+  const hosts = [...new Set([...S.blocked, ...asked.keys()])];
+  const bar = $('#netbar');
+  bar.classList.toggle('on', hosts.length > 0);
+  bar.innerHTML = '';
+  for (const host of hosts) {
+    const n = asked.get(host);
+    const row = document.createElement('div');
+    row.className = 'n';
+    if (!n) {
+      row.innerHTML = `<span>Blocked a request to <b>${esc(host)}</b>: a Foundry admin hasn\u2019t approved it.</span>`
+        + '<input class="why" placeholder="What does the app need it for?" maxlength="1000"><button class="btn">Request approval</button>';
+      const why = row.querySelector('.why');
+      const go = async () => {
+        if (!why.value.trim()) { why.focus(); return; }
+        row.querySelector('.btn').disabled = true;
+        try {
+          const r = await post(`/studio/api/projects/${S.project.id}/network`, { host, reason: why.value.trim() });
+          S.project.network = r.network;
+          renderNet();
+          toast(`Asked an admin to approve ${esc(host)}.`);
+        } catch (err) { toast(esc(err.message), true); row.querySelector('.btn').disabled = false; }
+      };
+      row.querySelector('.btn').onclick = go;
+      why.onkeydown = (ev) => { if (ev.key === 'Enter') go(); };
+    } else if (n.status === 'approved') {
+      row.innerHTML = `<span class="approved">\u2713 <b>${esc(host)}</b> is approved.</span>`
+        + (S.blocked.has(host) ? ' <span>Reload the preview (\u27f3) to use it; a published Google app needs Update.</span>' : '');
+    } else if (n.status === 'denied') {
+      row.innerHTML = `<span class="denied">\u2715 <b>${esc(host)}</b> was not approved${n.note ? `: ${esc(n.note)}` : '.'}</span>`;
+    } else {
+      row.innerHTML = `<span class="pending">\u25cc <b>${esc(host)}</b>: waiting for an admin to review.</span>`;
+    }
+    bar.appendChild(row);
   }
 }
 

@@ -619,6 +619,21 @@ const handleStudio = createStudio({
       return resp.ok ? body.reason || null : `Could not check the name (HTTP ${resp.status}).`;
     },
     appOrigin: `${PUBLIC_SCHEME}://{name}.${FOUNDRY_HOST}`,
+    /** The outside servers admins approved, and every request (as the service). */
+    async network() {
+      const resp = await fetch(`${GALLERY}/api/network`, { headers: { Authorization: `Bearer ${INTERNAL_API_TOKEN}` } });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return resp.json();
+    },
+    async requestHost(body) {
+      const resp = await fetch(`${GALLERY}/api/network/requests`, {
+        method: 'POST', headers: { Authorization: `Bearer ${INTERNAL_API_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const out = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(out.error || `HTTP ${resp.status}`);
+      return out;
+    },
   },
   // Read per request in demo/dev so edits show up; it is small.
   studioPage: () => fs.readFileSync(STUDIO_HTML, 'utf8'),

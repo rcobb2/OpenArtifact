@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outside servers · Colgate App Foundry</title>
+<style>
+  :root { --bg:#0d0d0d; --panel:#141414; --panel-2:#1c1c1c; --border:#252525; --text:#d4d4d4; --dim:#9a9a9a; --muted:#5a5a5a;
+    --accent:#fab283; --ok:#5de4c7; --warn:#e5c07b; --danger:#f87171; --radius:3px; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.6 var(--mono); }
+  header { height: 50px; display: flex; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--border); }
+  header b { font-size: 15px; }
+  header .spacer { flex: 1; }
+  a { color: var(--accent); }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  h1::before { content: "> "; color: var(--accent); }
+  .lede { color: var(--dim); margin: 0 0 26px; max-width: 760px; }
+  h2 { font-size: 11px; color: var(--muted); letter-spacing: .5px; text-transform: uppercase; margin: 30px 0 10px; }
+  .row { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 8px; }
+  .row.pending { border-left: 2px solid var(--warn); }
+  .top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .host { font-weight: 700; font-size: 14px; }
+  .st { font-size: 11px; padding: 0 7px; border-radius: 2px; border: 1px solid; }
+  .st.pending { color: var(--warn); border-color: rgba(229,192,123,.4); }
+  .st.approved { color: var(--ok); border-color: rgba(93,228,199,.35); }
+  .st.denied { color: var(--danger); border-color: rgba(248,113,113,.35); }
+  .meta { color: var(--muted); font-size: 12px; }
+  .reason { margin: 8px 0 0; color: var(--text); white-space: pre-wrap; }
+  .reason:empty { display: none; }
+  .apps { margin-top: 6px; font-size: 12px; color: var(--dim); }
+  .acts { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
+  input { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 5px 9px; }
+  input:focus { outline: 0; border-color: var(--accent); }
+  .acts input { flex: 1; min-width: 220px; }
+  .btn { font: inherit; font-size: 12px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: var(--radius); padding: 5px 11px; cursor: pointer; }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.ok { border-color: rgba(93,228,199,.5); color: var(--ok); }
+  .btn.no { border-color: rgba(248,113,113,.5); color: var(--danger); }
+  .empty { color: var(--muted); padding: 10px 0; }
+  .add { display: flex; gap: 8px; }
+  .add input { width: 320px; }
+  .note { margin-top: 26px; color: var(--muted); font-size: 12px; max-width: 760px; }
+</style>
+</head>
+<body>
+<header><b>Colgate App Foundry</b><span class="meta">/ admin / outside servers</span><span class="spacer"></span><a href="/">← Gallery</a></header>
+<main>
+  <h1>Outside servers</h1>
+  <p class="lede">Apps can't send requests (fetch, XHR, WebSockets) to any server outside the Foundry and Google unless it's approved here.
+    People ask from the Studio when their app needs one. Approving a host allows it for every app, so approve services, not one-off endpoints.</p>
+
+  <h2>Waiting for review</h2>
+  <div id="pending"></div>
+
+  <h2>Approved</h2>
+  <div id="approved"></div>
+  <div class="add"><input id="addHost" placeholder="api.example.com" spellcheck="false"><button class="btn ok" id="addBtn">Approve a host</button></div>
+
+  <h2>Denied</h2>
+  <div id="denied"></div>
+
+  <p class="note">The Studio preview and gallery copies pick up a decision right away. A published Google app carries the list from when it was
+    published, so its owner needs to choose Update in the Studio after a host is approved.
+    This limits requests the app makes itself; images and links to other sites still load.</p>
+</main>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const when = (t) => (t ? new Date(t).toLocaleString() : '');
+
+async function load() {
+  const d = await (await fetch('/api/network')).json();
+  for (const status of ['pending', 'approved', 'denied']) {
+    const rows = d.requests.filter((r) => r.status === status);
+    $('#' + status).innerHTML = rows.length ? rows.map(card).join('') : '<div class="empty">None.</div>';
+  }
+  for (const b of document.querySelectorAll('[data-decide]')) b.onclick = () => decide(b.dataset.host, b.dataset.decide, b.closest('.row').querySelector('input')?.value || '');
+}
+
+function card(r) {
+  const apps = r.apps.length ? 'For: ' + r.apps.map((a) => `${esc(a.title || 'an app')} (${esc(a.by)})`).join(', ') : '';
+  const decided = r.decided_by ? ` · ${r.status} by ${esc(r.decided_by)} ${esc(when(r.decided_at))}${r.note ? `: ${esc(r.note)}` : ''}` : '';
+  const acts = r.status === 'pending'
+    ? `<input placeholder="Note to the requester (optional)"><button class="btn ok" data-decide="approved" data-host="${esc(r.host)}">Approve</button><button class="btn no" data-decide="denied" data-host="${esc(r.host)}">Deny</button>`
+    : r.status === 'approved'
+      ? `<button class="btn no" data-decide="denied" data-host="${esc(r.host)}">Revoke</button>`
+      : `<button class="btn ok" data-decide="approved" data-host="${esc(r.host)}">Approve</button>`;
+  return `<div class="row ${esc(r.status)}">
+    <div class="top"><span class="host">${esc(r.host)}</span><span class="st ${esc(r.status)}">${esc(r.status)}</span>
+      <span class="meta">asked by ${esc(r.requested_by || '—')} ${esc(when(r.requested_at))}${decided}</span></div>
+    <div class="reason">${esc(r.reason)}</div>
+    ${apps ? `<div class="apps">${apps}</div>` : ''}
+    <div class="acts">${acts}</div>
+  </div>`;
+}
+
+async function decide(host, status, note) {
+  if (status === 'approved' && !confirm(`Allow every Foundry app to send requests to ${host}?`)) return;
+  const r = await fetch('/api/network/hosts/' + encodeURIComponent(host), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, note }),
+  });
+  if (!r.ok) alert((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
+  load();
+}
+
+$('#addBtn').onclick = () => {
+  const host = $('#addHost').value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (host) decide(host, 'approved', 'Approved by an admin ahead of any request').then(() => { $('#addHost').value = ''; });
+};
+load();
+</script>
+</body>
+</html>

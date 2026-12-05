@@ -279,7 +279,42 @@ window.foundry = window.foundry || {
     return all[name] || '';
   }
 };
+// Requests to servers an admin hasn't approved are blocked; tell the Studio
+// (the parent of the preview) which host, so the person can ask for it.
+document.addEventListener('securitypolicyviolation', function (e) {
+  if (e.effectiveDirective !== 'connect-src' || !/^https?:/.test(e.blockedURI || '')) return;
+  try { parent.postMessage({ foundry: 'blocked-request', url: e.blockedURI }, '*'); } catch (x) { /* no parent */ }
+});
 </script>`;
+
+/**
+ * Outside servers apps may call, from the gallery (admins approve them).
+ * Every app runs under connect-src limited to these; refreshed every 30 s.
+ */
+const NET = { approved: [], connect_src: "connect-src 'self' blob: data:", at: 0 };
+const NET_TTL_MS = Number(process.env.STUDIO_NET_TTL_MS ?? 30_000);
+async function refreshNet(gallery, force = false) {
+  if (!gallery?.network || (!force && Date.now() - NET.at < NET_TTL_MS)) return NET;
+  try {
+    const d = await gallery.network();
+    Object.assign(NET, { approved: d.approved || [], connect_src: d.connect_src || NET.connect_src, requests: d.requests || [], at: Date.now() });
+  } catch { /* keep the last known list; failing closed is the default */ }
+  return NET;
+}
+const cspMeta = () => `<meta http-equiv="Content-Security-Policy" content="${NET.connect_src.replace(/"/g, '')}">`;
+
+/** The outside servers this build asked for, with each decision. */
+const networkStatus = (project) => (project.network || []).map((host) => {
+  const r = (NET.requests || []).find((x) => x.host === host);
+  return { host, status: NET.approved.includes(host) ? 'approved' : r?.status || 'pending', note: r?.note || '' };
+});
+
+/** What the agent is told about outside servers this turn. */
+const networkNote = () => `Outside servers: the app can't send requests (fetch, XMLHttpRequest, WebSocket) to any server
+except ones a Foundry admin approved. Approved now: ${NET.approved.length ? NET.approved.join(', ') : 'none'}.
+Prefer the person's own data (attach_sheet_data, the read tools). If the app truly needs another service, still build it,
+make the request fail gracefully with a clear message, and tell the person in one sentence that the host needs admin
+approval, which they can request from the bar above the preview once the request is blocked.`;
 
 /** Put head content at the top of <head>, or the top of the document. */
 function intoHead(html, content) {
@@ -295,9 +330,11 @@ function assetsBlock(html, project) {
     : '';
 }
 
-function withData(html, project) {
+function withData(html, project, { csp = true } = {}) {
   const sets = Object.entries(project.data || {});
-  html = intoHead(html, RUNTIME_SHIM + assetsBlock(html, project));
+  // The preview carries the same outside-server policy as the published app.
+  // Gallery copies get it as a header instead, so later approvals apply.
+  html = intoHead(html, (csp ? cspMeta() : '') + RUNTIME_SHIM + assetsBlock(html, project));
   if (!sets.length) return html;
   const blocks = sets.map(([name, d]) =>
     `<script type="application/json" id="foundry-data-${name}">${
@@ -396,7 +433,7 @@ function titleFrom(html, fallback) {
  * grow with every version.
  */
 function buildMessages(project, prompt, atts = []) {
-  const msgs = [{ role: 'system', content: SYSTEM_PROMPT }];
+  const msgs = [{ role: 'system', content: `${SYSTEM_PROMPT}\n\n${networkNote()}` }];
   for (const m of project.messages.slice(-12)) msgs.push({ role: m.role, content: m.content });
   const current = project.versions.at(-1);
   const text = (current
@@ -776,7 +813,8 @@ function getDataset(name) {
   const files = new Set(sets.map(([, d]) => d.file).filter(Boolean));
   return {
     files: {
-      'index.html': intoHead(version.html, RUNTIME_SHIM + assetsBlock(version.html, project)),
+      // A published app keeps the approved list from when it was published.
+      'index.html': intoHead(version.html, cspMeta() + RUNTIME_SHIM + assetsBlock(version.html, project)),
       'Code.gs': code,
       'appsscript.json': JSON.stringify(manifest, null, 2),
     },
@@ -865,7 +903,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          build_id: project.id, prompt: prompt + describeAttachments(atts), model: MODEL, system: AGENT_PROMPT,
+          build_id: project.id, prompt: prompt + describeAttachments(atts), model: MODEL, system: `${AGENT_PROMPT}\n\n${networkNote()}`,
           files: atts.map((a) => ({ uri: attachmentDataUrl(project, a), name: a.name })),
           mcp_url: `${mcpBase}/${ticket}?tools=${TOOLS_VERSION}`,
         }),
@@ -925,6 +963,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
 
     const email = String(req.headers['x-forwarded-email'] || '').trim().toLowerCase();
     if (!email) return json(res, 401, { error: 'Not signed in' });
+    await refreshNet(gallery);
 
     if (p === '/studio' || p === '/studio/') {
       res.writeHead(200, {
@@ -971,7 +1010,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
       return res.end(fs.readFileSync(path.join(attachDir(pr.id), a.file)));
     }
 
-    const m = p.match(/^\/studio\/api\/projects\/([a-f0-9]{16})(\/turns|\/save|\/publish|\/name)?$/);
+    const m = p.match(/^\/studio\/api\/projects\/([a-f0-9]{16})(\/turns|\/save|\/publish|\/name|\/network)?$/);
     if (!m) return json(res, 404, { error: 'Not found' });
     const project = load(m[1]);
     // Someone else's id looks exactly like a missing one.
@@ -988,7 +1027,26 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         connectors: { docs: Boolean(google?.hasDocs(email)), connect_docs_url: google?.connectDocsUrl(email, `/studio#${project.id}`) },
         versions: project.versions.map((v) => shown(v, project)),
         datasets: datasetSummary(project),
+        network: networkStatus(project),
       });
+    }
+
+    // Ask an admin to allow requests to an outside server this app needs.
+    if (m[2] === '/network' && req.method === 'POST') {
+      if (!gallery.requestHost) return json(res, 503, { error: 'Requests are not set up on this server.' });
+      const body = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8') || '{}');
+      const host = String(body.host || '').trim().toLowerCase();
+      const reason = String(body.reason || '').trim();
+      if (!reason) return json(res, 400, { error: 'Say what the app needs it for.', field: 'reason' });
+      try {
+        await gallery.requestHost({ host, reason, email, app_title: project.title, build_id: project.id });
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+      project.network = [...new Set([...(project.network || []), host])];
+      save(project);
+      await refreshNet(gallery, true);
+      return json(res, 200, { network: networkStatus(project) });
     }
 
     // The app's name and short address, edited at the top of the page.
@@ -1099,7 +1157,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
           link_url: drive.linkUrl(email, `/studio#${project.id}`),
         });
       }
-      const html = withData(v.html, project);
+      const html = withData(v.html, project, { csp: false });
       let file = null;
       if (drive) {
         try {

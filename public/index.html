@@ -360,6 +360,7 @@
   <button class="btn" id="uploadBtn">⬆ Upload files</button>
   <button class="btn" id="driveBtn">☁ Drive</button>
   <button class="btn" id="gitBtn">⎇ Backup</button>
+  <a class="btn" id="reviewBtn" href="/admin/network" hidden title="Outside servers apps want to reach">Reviews</a>
   <div id="whoami"><span class="dot"></span><span id="whoamiName"></span><span class="admin" id="whoamiAdmin" hidden>ADMIN</span></div>
   <input type="file" id="filePicker" accept=".html,.htm,.tsx,.jsx,text/html" multiple hidden>
 </header>
@@ -1010,6 +1011,9 @@ async function loadMe() {
   // Email, not name: behind Dex, the "user" header is an opaque subject id.
   $('#whoamiName').textContent = state.me.email || state.me.name;
   $('#whoamiAdmin').hidden = !state.me.is_admin;
+  // Admins review requests to reach outside servers.
+  $('#reviewBtn').hidden = !state.me.is_admin;
+  if (state.me.network_pending) $('#reviewBtn').textContent = `Reviews \u00b7 ${state.me.network_pending}`;
   // Vault-only tools: git backup and Drive import belong to the single-user
   // OpenArtifact vault. The Foundry backs up at the volume level and brings in
   // Google files through the Studio and project discovery.
