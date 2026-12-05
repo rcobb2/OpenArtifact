@@ -16,6 +16,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const MODEL_URL = (process.env.STUDIO_MODEL_URL || '').replace(/\/$/, '');
 const MODEL = process.env.STUDIO_MODEL || '';
@@ -338,7 +339,37 @@ function checkArtifact(html) {
     [/GOCSPX-[A-Za-z0-9_-]{20,}/, 'a Google OAuth client secret'],
   ];
   for (const [re, what] of SECRETS) if (re.test(html)) errors.push(`Contains what looks like ${what}.`);
+  errors.push(...scriptSyntaxErrors(html));
   return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Parse (never run) each inline classic script, so a typo that would stop
+ * the whole app is caught when the version is saved, with where it is.
+ * Modules and JSON data blocks are skipped.
+ */
+function scriptSyntaxErrors(html) {
+  const out = [];
+  let n = 0;
+  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    const attrs = m[1];
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    const type = (attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i) || [])[1];
+    if (type && !/^(text|application)\/(javascript|ecmascript)$/i.test(type)) continue;
+    n++;
+    try {
+      new vm.Script(m[2], { filename: `script${n}` });
+    } catch (e) {
+      // V8 puts "file:line", the source line and a ^ caret at the top of the stack.
+      const [where = '', code = '', caret = ''] = String(e.stack).split('\n');
+      const line = Number((where.match(/:(\d+)$/) || [])[1]) || 1;
+      const col = Math.max(0, caret.indexOf('^'));
+      const near = code.slice(Math.max(0, col - 60), col + 60).trim();
+      out.push(`JavaScript syntax error in script ${n}, line ${line}: ${e.message}. The app will not run at all. `
+        + `Near: ${near}`);
+    }
+  }
+  return out;
 }
 
 // -------------------------------------------------------------------- model

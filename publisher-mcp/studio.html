@@ -254,14 +254,14 @@
       <button class="btn ghost" id="reloadBtn" title="Reload the preview">⟳</button>
       <button class="btn ghost" id="wideBtn" title="Hide the chat">⛶</button>
       <button class="btn" id="shareBtn" disabled title="Publish first, then share it through Google">Share</button>
-      <button class="btn primary" id="publishBtn" disabled aria-haspopup="true">Publish \u25be</button>
+      <button class="btn primary" id="publishBtn" disabled aria-haspopup="true">Publish &#9662;</button>
     </div>
     <div class="pubmenu" id="pubMenu" hidden>
       <div class="pm-head" id="pmHead"></div>
       <div class="pm-why" id="pmWhy"></div>
       <button class="opt" data-kind="app">
         <div class="ot"><span id="optAppLabel">Live Google app</span> <span class="badge" hidden>Recommended</span></div>
-        <div class="od">Runs on Google Apps Script. Reads its sheets live, so it stays current when they change, and each person sees only what the sheet\u2019s sharing allows. Anything that saves or updates data has to be one of these.</div>
+        <div class="od">Runs on Google Apps Script. Reads its sheets live, so it stays current when they change, and each person sees only what the sheet&rsquo;s sharing allows. Anything that saves or updates data has to be one of these.</div>
       </button>
       <button class="opt" data-kind="snapshot">
         <div class="ot"><span id="optSnapLabel">Snapshot in your Drive</span> <span class="badge" hidden>Recommended</span></div>
@@ -452,7 +452,10 @@ function selectVersion(v) {
   } else if (src.length) {
     parts.push('Built with data from ' + src.map((x) => link(x, x.name)).join(', ') + '.');
   }
-  if (parts.length && !S.project.app) parts.push('A snapshot carries a copy of that data; a Google app reads it live.');
+  if (parts.length && !S.project.app) {
+    parts.push(sets.length ? 'A snapshot carries a copy of that data; a Google app reads it live.'
+      : 'Whoever can see this app sees what it shows from those files.');
+  }
   $('#databar').classList.toggle('on', parts.length > 0);
   $('#databar').innerHTML = parts.join(' ');
   renderCanvas();
@@ -807,8 +810,15 @@ function advice() {
     const when = new Date(Math.min(...sets.map((d) => Date.parse(d.fetched_at)))).toLocaleString();
     return { rec: 'app', why: `It shows data from ${sets.map((d) => q(d.source)).join(', ')}. As a Google app it reads that live, so it stays current when the sheet changes. A snapshot would freeze the data as of ${esc(when)}, and anyone who can open the snapshot sees all of it.` };
   }
-  if (src.length) {
-    return { rec: 'app', fix: true, why: `Its data from ${src.map((x) => q(x.name)).join(', ')} was copied into the page while it was built, so it won\u2019t update when the file changes. To keep it current, have the data read live, then publish as a Google app.` };
+  // Only sheets can be read live; text from Docs and Slides is written into
+  // the page, so for those a snapshot is right and "refresh" means a new turn.
+  const isSheet = (x) => /\/spreadsheets\//.test(x.link || '');
+  const sheets = src.filter(isSheet), others = src.filter((x) => !isSheet(x));
+  if (sheets.length) {
+    return { rec: 'app', fix: true, why: `Its data from ${sheets.map((x) => q(x.name)).join(', ')} was copied into the page while it was built, so it won\u2019t update when the sheet changes. To keep it current, have the data read live, then publish as a Google app.` };
+  }
+  if (others.length) {
+    return { rec: 'snapshot', refresh: true, why: `It was written from ${others.map((x) => q(x.name)).join(', ')}. That text is part of the page, so a snapshot is right; it won\u2019t change by itself when the documents do. When they change, refresh it and update the snapshot.` };
   }
   if (/localStorage|indexedDB/.test(v?.html || '')) {
     return { rec: 'snapshot', why: 'It saves entries only in each person\u2019s own browser; nobody else sees them. If entries should be collected in one place, ask for them to go to a Google Sheet; that will need a Google app.' };
@@ -824,7 +834,9 @@ function openMenu() {
     ? (slug ? `At <b>${esc(shortUrl(slug).replace(/^https?:\/\//, ''))}</b> \u00b7 change the name at the top` : 'Name your app at the top first; the name becomes its address.')
     : '';
   $('#pmWhy').innerHTML = a.why
-    + (a.fix ? '<br><button class="btn" id="pmFix">Make the data live</button>' : '');
+    + (a.fix ? '<br><button class="btn" id="pmFix">Make the data live</button>' : '')
+    + (a.refresh ? '<br><button class="btn" id="pmRefresh">Refresh from the documents</button>' : '');
+  if (a.refresh) $('#pmRefresh').onclick = () => { closeMenu(); runTurn('The source documents may have changed. Read them again and update the app to match, keeping the design.'); };
   if (a.fix) $('#pmFix').onclick = () => { closeMenu(); runTurn('Read the data this app uses live: attach the sheets you used with attach_sheet_data and load them with foundry.data(), so it can be published as a Google app that stays current.'); };
   const live = S.project.app, snap = S.project.gallery_id && !live;
   $('#optAppLabel').textContent = live ? 'Update the live Google app' : 'Live Google app';

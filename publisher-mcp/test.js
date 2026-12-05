@@ -1116,6 +1116,16 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         JSON.stringify(turn.filesSeen) === '[{"name":"mock.png","isData":true}]' && /mock\.png \(frame 1 of 6 from demo\.mov\)/.test(turn.prompt), turn.prompt);
     }
 
+    console.log('\nstudio: script syntax check');
+    {
+      const { checkArtifact } = require('./studio.js');
+      const broken = checkArtifact("<!doctype html><script>const g = rows.reduce((m,r)=>(m[r[0]||'(blank)]=1,m),{});</script>");
+      check('a script that will not parse fails the check, saying where',
+        !broken.ok && /syntax error in script 1, line 1: .*Near: .*\(blank\)/.test(broken.errors[0]), JSON.stringify(broken));
+      const fine = checkArtifact('<!doctype html><script>let a = 1;</script><script type="module">import x from "./y.js";</script><script type="application/json">{"a":</script>');
+      check('valid scripts, modules and data blocks pass', fine.ok, JSON.stringify(fine));
+    }
+
     console.log('\nstudio: name and address');
     {
       const { id } = await (await asJson('ivy@colgate.edu', '/studio/api/projects', { prompt: 'Office hours' })).json();
