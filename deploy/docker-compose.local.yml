@@ -25,6 +25,9 @@ services:
     networks: !override
       foundry_net:
         aliases: [oauth2-proxy, publisher-mcp]
+      # publisher-mcp shares this namespace, so this is where it gets its path
+      # to foundry-worker (which is on worker_net only, never foundry_net).
+      worker_net: {}
     # Lets publisher-mcp (in this namespace) reach a model or the dev
     # opencode-bridge running on the host.
     extra_hosts:

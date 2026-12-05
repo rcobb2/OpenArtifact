@@ -129,6 +129,10 @@ const DOC_ID = 'docAAAAAAAAAAAAAAAAAAAAAA';
 const SHEET_ID = 'sheetAAAAAAAAAAAAAAAAAAAA';
 const SLIDES_ID = 'slidesAAAAAAAAAAAAAAAAAAA';
 const FOLDER_ID = 'folderSharedAAAAAAAAAAAAA';
+const PDF_ID = 'pdfAAAAAAAAAAAAAAAAAAAAAAA';
+const CSV_ID = 'csvAAAAAAAAAAAAAAAAAAAAAAA';
+const FORM_ID = 'formAAAAAAAAAAAAAAAAAAAAAA';
+const workerCalls = [];
 
 function startFakeGoogle() {
   return new Promise((resolve) => {
@@ -182,6 +186,55 @@ function startFakeGoogle() {
         if (req.method === 'PATCH') f.name = JSON.parse(body).name;
         return send(200, { id: df[1] });
       }
+      // ---- the isolated worker (renders previews, extracts PDF/Office text)
+      if (url.pathname.startsWith('/worker/')) {
+        const b = JSON.parse(body || '{}');
+        workerCalls.push({ route: url.pathname, auth: req.headers.authorization, body: b });
+        if (url.pathname === '/worker/render') {
+          return send(200, {
+            png: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+            width: b.width, height: b.height, title: 'Budget', text: `Budget in ${b.scheme} mode`,
+            console: [{ level: 'error', text: 'boom' }], exceptions: [],
+            failed_requests: [{ url: 'https://evil.example/x', error: 'net::ERR_BLOCKED_BY_CSP' }],
+            axe: { violations: [{ id: 'image-alt', impact: 'critical', help: 'Images must have alternate text', nodes: 1, targets: ['img'] }] },
+          });
+        }
+        if (url.pathname === '/worker/extract') {
+          return send(200, { format: 'pdf', text: `Text of ${b.name} (${Buffer.from(b.data, 'base64').toString()})`, pages: 2, truncated: false });
+        }
+      }
+      // ---- PDF and CSV files in Drive, and a Google Form
+      if (url.pathname === `/drive/files/${PDF_ID}`) {
+        if (url.searchParams.get('alt') === 'media') { res.writeHead(200, { 'Content-Type': 'application/pdf' }); return res.end('%PDF-fake'); }
+        return send(200, { id: PDF_ID, name: 'Policy.pdf', mimeType: 'application/pdf', size: '9', webViewLink: 'https://drive.google.com/file/d/p/view' });
+      }
+      if (url.pathname === `/drive/files/${CSV_ID}`) {
+        if (url.searchParams.get('alt') === 'media') { res.writeHead(200, { 'Content-Type': 'text/csv' }); return res.end('\uFEFFname,room\nAna,101\n'); }
+        return send(200, { id: CSV_ID, name: 'rooms.csv', mimeType: 'text/csv', size: '20', webViewLink: 'https://drive.google.com/file/d/c/view' });
+      }
+      if (url.pathname === '/drive/files' && /google-apps\.form/.test(url.searchParams.get('q') || '')) {
+        return send(200, { files: [{ id: FORM_ID, name: 'Workshop signup', webViewLink: 'https://docs.google.com/forms/d/f/edit', modifiedTime: '2026-12-01T00:00:00Z' }] });
+      }
+      if (url.pathname === `/forms/forms/${FORM_ID}`) {
+        return send(200, { formId: FORM_ID, responderUri: 'https://docs.google.com/forms/d/e/x/viewform', linkedSheetId: SHEET_ID,
+          items: [{ title: 'Your name', questionItem: {} }, { title: 'Pick a session', questionItem: {} }, { title: 'A heading' }] });
+      }
+      // ---- a stand-in for colgate.edu
+      if (url.pathname === '/colgate/sitemap.xml' && !url.searchParams.get('page')) {
+        res.writeHead(200, { 'Content-Type': 'application/xml' });
+        return res.end('<sitemapindex><sitemap><loc>http://www.colgate.edu/sitemap.xml?page=1</loc></sitemap></sitemapindex>');
+      }
+      if (url.pathname === '/colgate/sitemap.xml') {
+        res.writeHead(200, { 'Content-Type': 'application/xml' });
+        return res.end('<urlset>' + ['/about/offices/registrars-office', '/about/offices/registrars-office/final-exams', '/student-life/dining/hours', '/news/registrar-retires']
+          .map((u) => `<url><loc>https://www.colgate.edu${u}</loc></url>`).join('') + '</urlset>');
+      }
+      if (url.pathname === '/colgate/about/offices/registrars-office') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end('<html><head><title>Registrar\u2019s Office | Colgate</title></head><body><nav>MENU</nav><main><h1>Office of the Registrar</h1>'
+          + '<p>Open 9&ndash;5. See the <a href="/academics/academic-calendar">Academic Calendar</a>.</p><script>evil()</script></main><footer>FOOT</footer></body></html>');
+      }
+      if (url.pathname === '/colgate/away') { res.writeHead(302, { Location: 'https://example.com/' }); return res.end(); }
       if (url.pathname === `/drive/files/${FOLDER_ID}`) {
         return send(200, { id: FOLDER_ID, name: 'IT Docs', mimeType: 'application/vnd.google-apps.folder', webViewLink: 'https://drive.google.com/drive/folders/x' });
       }
@@ -311,6 +364,24 @@ function startFakeHarness() {
       turn.serverName = init.result?.serverInfo?.name;
       turn.filesSeen = (turn.files || []).map((f) => ({ name: f.name, isData: /^data:image\/png;base64,/.test(f.uri) }));
       sse('text', { delta: 'Working on it. ' });
+      if (/use every new tool/.test(turn.prompt)) {
+        const call = async (name, args, id) => (await rpc(turn.mcp_url, 'tools/call', { name, arguments: args }, id)).result;
+        turn.noPreview = await call('check_preview', {}, 20);
+        await call('write_artifact', { html: '<!doctype html><html><head><title>Budget</title></head><body><h1>Budget</h1><img id="l"><script>document.getElementById("l").src = foundry.asset("colgate-logo-maroon.svg");</script></body></html>' }, 21);
+        turn.preview = await call('check_preview', {}, 22);
+        turn.previewPhone = await call('check_preview', { scheme: 'dark', device: 'phone' }, 23);
+        turn.pdf = await call('read_file', { file: `https://drive.google.com/file/d/${PDF_ID}/view` }, 24);
+        turn.csv = await call('read_file', { file: CSV_ID }, 25);
+        turn.doc = await call('read_file', { file: DOC_ID }, 26);
+        turn.form = await call('find_form', { query: 'Workshop' }, 27);
+        turn.cSearch = await call('colgate_search', { query: 'registrar office' }, 28);
+        turn.cPage = await call('colgate_page', { url: `http://localhost:${PORTS.google}/colgate/about/offices/registrars-office` }, 29);
+        turn.cOff = await call('colgate_page', { url: 'https://example.com/' }, 30);
+        turn.cAway = await call('colgate_page', { url: `http://localhost:${PORTS.google}/colgate/away` }, 31);
+        sse('text', { delta: 'Done.' });
+        sse('done', {});
+        return res.end();
+      }
       if (/attach/.test(turn.prompt)) {
         sse('tool_start', { id: 'ta', name: 'foundry_attach_sheet_data' });
         turn.attach = (await rpc(turn.mcp_url, 'tools/call', { name: 'attach_sheet_data', arguments: { file: SHEET_ID, name: 'Shifts List', range: "'Shifts'!A:E" } }, 8)).result;
@@ -467,12 +538,16 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     GOOGLE_SCRIPT_API: `http://localhost:${PORTS.google}/script`,
     GOOGLE_SHEETS_API: `http://localhost:${PORTS.google}/sheets`,
     GOOGLE_SLIDES_API: `http://localhost:${PORTS.google}/slides`,
+    GOOGLE_FORMS_API: `http://localhost:${PORTS.google}/forms`,
+    WORKER_URL: `http://localhost:${PORTS.google}/worker`,
+    COLGATE_WEB_BASE: `http://localhost:${PORTS.google}/colgate`,
     STUDIO_MODEL: 'openai/fake', STUDIO_AGENT_URL: `http://localhost:${PORTS.harness}/v1/agent`,
     APPS_SCRIPT_LIVE: '1',
   }, __dirname);
   const DOCS = `${G}drive.readonly ${G}spreadsheets.readonly ${G}presentations.readonly`;
   seedLink(path.join(tmp, 'mcp-agent'), tokenKey, 'erin@colgate.edu', `${CREATOR} ${DOCS}`);
   seedLink(path.join(tmp, 'mcp-agent'), tokenKey, 'dana@colgate.edu', VIEWER);
+  seedLink(path.join(tmp, 'mcp-agent'), tokenKey, 'fay@colgate.edu', `${CREATOR} ${DOCS} ${G}forms.body.readonly`);
 
   const cleanup = () => {
     agentProc.kill(); harness.close();
@@ -791,7 +866,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         turn.build_id === id && /write_artifact/.test(turn.system)
         && new RegExp(`^http://localhost:${PORTS.agentMcp}/studio-mcp/[A-Za-z0-9_-]{32}\\?tools=[a-f0-9]{10}$`).test(turn.mcp_url), JSON.stringify({ ...turn, system: '…' }));
       check('the tool server offers exactly the Studio tools',
-        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive","list_folder","name_app","read_sheet","attach_sheet_data","read_doc","read_slides"]', JSON.stringify(turn.tools));
+        turn.serverName === 'foundry-studio' && JSON.stringify(turn.tools) === '["write_artifact","read_artifact","search_drive","check_preview","read_file","find_form","colgate_search","colgate_page","list_folder","name_app","read_sheet","attach_sheet_data","read_doc","read_slides"]', JSON.stringify(turn.tools));
       check('search_drive returns the owner\'s Drive files', /Ready app|Draft/.test(turn.search?.content?.[0]?.text || ''), JSON.stringify(turn.search));
       const searchCall = googleCalls.filter((c) => c.path === '/drive/files' && /name\+contains|name%20contains/.test(c.search)).at(-1);
       check('search covers shared drives', /corpora=allDrives/.test(searchCall?.search || '') && /includeItemsFromAllDrives=true/.test(searchCall.search), searchCall?.search);
@@ -1109,6 +1184,63 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         !broken.ok && /syntax error in script 1, line 1: .*Near: .*\(blank\)/.test(broken.errors[0]), JSON.stringify(broken));
       const fine = checkArtifact('<!doctype html><script>let a = 1;</script><script type="module">import x from "./y.js";</script><script type="application/json">{"a":</script>');
       check('valid scripts, modules and data blocks pass', fine.ok, JSON.stringify(fine));
+    }
+
+    console.log('\nstudio: preview checks, any file, forms, colgate.edu');
+    {
+      const fayAs = (p, opts = {}) => fetch(`http://localhost:${PORTS.agentMcp}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': 'fay@colgate.edu', 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const { id } = await (await fayAs('/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      workerCalls.length = 0;
+      await studioTurn('fay@colgate.edu', id, 'use every new tool', PORTS.agentMcp);
+      const turn = harnessTurns.at(-1);
+      const txt = (r) => (r?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+      check('check_preview needs a version first', turn.noPreview?.isError && /no version/.test(txt(turn.noPreview)));
+      const imgs = (turn.preview?.content || []).filter((c) => c.type === 'image');
+      check('check_preview shows the agent light and dark screenshots', imgs.length === 2 && imgs[0].mimeType === 'image/png', JSON.stringify(turn.preview).slice(0, 300));
+      const report = txt(turn.preview);
+      check('and reports errors, blocked requests and accessibility problems',
+        /light mode, 1280x800/.test(report) && /dark mode/.test(report) && /Console errors:\n- boom/.test(report)
+        && /Blocked by the Foundry[^\n]*\n- https:\/\/evil\.example\/x/.test(report) && /\[critical\] Images must have alternate text/.test(report), report);
+      const renders = workerCalls.filter((c) => c.route === '/worker/render');
+      check('the worker is called with the service token, never a person\'s', renders.every((c) => c.auth === `Bearer ${GALLERY_TOKEN}`));
+      check('it renders the app as the preview would: policy, helper and built-in logo',
+        renders.length === 3 && /<meta http-equiv="Content-Security-Policy" content="connect-src/.test(renders[0].body.html)
+        && /"colgate-logo-maroon\.svg":"data:image\/svg\+xml;base64,/.test(renders[0].body.html)
+        && renders.map((c) => c.body.scheme).join() === 'light,dark,dark', renders.map((c) => c.body.scheme).join());
+      check('phone size and one mode when asked', renders[2].body.width === 390 && (turn.previewPhone?.content || []).filter((c) => c.type === 'image').length === 1);
+      const pdf = JSON.parse(txt(turn.pdf) || '{}');
+      check('read_file reads a PDF through the worker', pdf.text === 'Text of Policy.pdf (%PDF-fake)' && pdf.pages === 2 && pdf.name === 'Policy.pdf', txt(turn.pdf));
+      check('the file goes to the worker as data, not a link', workerCalls.some((c) => c.route === '/worker/extract' && c.body.mime === 'application/pdf'
+        && Buffer.from(c.body.data, 'base64').toString() === '%PDF-fake'));
+      const csv = JSON.parse(txt(turn.csv) || '{}');
+      check('read_file reads text files directly', csv.text === 'name,room\nAna,101\n' && csv.format === 'text/csv', txt(turn.csv));
+      check('read_file reads Google Docs too', /Team Handbook/.test(txt(turn.doc)));
+      const forms = JSON.parse(txt(turn.form) || '[]');
+      check('find_form gives questions and the response sheet',
+        forms[0]?.response_sheet?.id === SHEET_ID && JSON.stringify(forms[0].questions) === '["Your name","Pick a session"]', txt(turn.form));
+      const hits = JSON.parse(txt(turn.cSearch) || '[]');
+      check('colgate_search ranks the registrar\'s page first', /\/about\/offices\/registrars-office$/.test(hits[0]?.url || ''), txt(turn.cSearch));
+      const page = JSON.parse(txt(turn.cPage) || '{}');
+      check('colgate_page reads the main content with links, not menus or scripts',
+        page.title === 'Registrar\u2019s Office | Colgate' && /# Office of the Registrar/.test(page.text) && /Open 9\u20135/.test(page.text)
+        && /Academic Calendar \(http:\/\/localhost:\d+\/academics\/academic-calendar\)/.test(page.text)
+        && !/MENU|FOOT|evil\(\)/.test(page.text), page.text);
+      check('colgate_page refuses other sites', turn.cOff?.isError && /Only pages on colgate\.edu/.test(txt(turn.cOff)));
+      check('and redirects that leave colgate.edu', turn.cAway?.isError && /redirects off colgate\.edu/.test(txt(turn.cAway)));
+
+      const { buildAppsScript, checkArtifact } = require('./studio.js');
+      const proj = { title: 'Export', owner: 'fay@colgate.edu', data: {}, attachments: [] };
+      const withSave = buildAppsScript(proj, { html: '<!doctype html><button onclick="foundry.saveSheet(\'Rooms\', {headers:[\'a\'], rows:[[1]]})">Export</button>' });
+      const man = JSON.parse(withSave.files['appsscript.json']);
+      check('an app that exports gets saveSheet, the Sheets service and drive.file only',
+        /function saveSheet\(title, headers, rows\)/.test(withSave.files['Code.gs'])
+        && JSON.stringify(man.oauthScopes) === '["https://www.googleapis.com/auth/drive.file"]'
+        && man.dependencies?.enabledAdvancedServices?.[0]?.serviceId === 'sheets', withSave.files['appsscript.json']);
+      const without = buildAppsScript(proj, { html: '<!doctype html><h1>hi</h1>' });
+      check('an app that doesn\'t gets neither', !/saveSheet/.test(without.files['Code.gs']) && JSON.parse(without.files['appsscript.json']).oauthScopes.length === 0);
+      check('the injected helper and policy always parse', checkArtifact(withSave.files['index.html']).ok, JSON.stringify(checkArtifact(withSave.files['index.html'])));
     }
 
     console.log('\nstudio: outside servers need an admin');

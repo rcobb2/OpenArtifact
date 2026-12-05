@@ -1,7 +1,8 @@
 FROM node:22-alpine
 
 WORKDIR /app
-COPY package.json server.js identity.js tokens.js deploy.js google.js studio.js studio.html ./
+COPY package.json server.js identity.js tokens.js deploy.js google.js colgate.js studio.js studio.html ./
+COPY brand ./brand
 
 ENV PORT=8080 TOKEN_DATA_DIR=/data NODE_NO_WARNINGS=1
 # A new named volume copies this directory's ownership; without it /data is

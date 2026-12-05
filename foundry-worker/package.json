@@ -1,0 +1,15 @@
+{
+  "name": "colgate-foundry-worker",
+  "version": "0.1.0",
+  "description": "Colgate App Foundry worker — renders untrusted single-file HTML apps in headless Chromium and extracts text from PDF/Office files, in isolation from every secret.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "dependencies": {
+    "axe-core": "4.14.1"
+  },
+  "engines": { "node": ">=22" },
+  "license": "MIT"
+}

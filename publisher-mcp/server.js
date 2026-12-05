@@ -28,7 +28,7 @@ const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject } = require('./deploy.js');
 const {
-  discoverProjects, searchDrive, listFolder, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, GoogleError,
+  discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, GoogleError,
 } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
@@ -70,6 +70,8 @@ const CAN_STORE = [`${G}drive.file`];
  * and Slides the person can open. Asked for only when they connect it.
  */
 const DOCS_SCOPES = [`${G}drive.readonly`, `${G}spreadsheets.readonly`, `${G}presentations.readonly`];
+/** Asked for with the Docs connector from now on; older links reconnect for Forms. */
+const FORMS_SCOPES = [`${G}forms.body.readonly`];
 const CAN_DISCOVER = [`${G}drive.metadata.readonly`];
 const CAN_PUBLISH = [`${G}script.projects`, `${G}script.deployments`];
 
@@ -86,7 +88,7 @@ const linkTier = (email, wanted) => (wanted === 'creator' || hasScopes(email, CA
  */
 function linkScopes(email, tier, connect) {
   const scopes = new Set(SCOPE_TIERS[tier]);
-  if (connect === 'docs' || hasScopes(email, DOCS_SCOPES)) DOCS_SCOPES.forEach((sc) => scopes.add(sc));
+  if (connect === 'docs' || hasScopes(email, DOCS_SCOPES)) [...DOCS_SCOPES, ...FORMS_SCOPES].forEach((sc) => scopes.add(sc));
   return [...scopes];
 }
 /** Only same-site paths may be returned to after linking. */
@@ -592,15 +594,47 @@ function studioGoogle() {
     },
     async listFolder(email, ref) { const t = await token(email, CAN_DISCOVER); return t ? listFolder(t, ref) : null; },
     async readDoc(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readDoc(t, ref) : null; },
+    async readFile(email, ref) {
+      const t = await token(email, DOCS_SCOPES);
+      return t ? readAnyFile(t, ref, { extract: worker.configured ? worker.extract : null }) : null;
+    },
+    async findForms(email, query) {
+      const t = await token(email, [...FORMS_SCOPES, ...CAN_DISCOVER]);
+      return t ? findForms(t, query) : null;
+    },
     async readSheet(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheet(t, ref, range) : null; },
     async readSlides(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readSlides(t, ref) : null; },
     async readSheetData(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheetData(t, ref, range) : null; },
   };
 }
 
+/**
+ * The isolated worker (foundry-worker): renders app previews in Chromium and
+ * pulls text out of PDF and Office files, so untrusted code and files never
+ * run in this process, which holds people's Google tokens.
+ */
+const WORKER_URL = (process.env.WORKER_URL || '').replace(/\/$/, '');
+async function workerCall(route, body, timeoutMs) {
+  const resp = await fetch(`${WORKER_URL}${route}`, {
+    method: 'POST', signal: AbortSignal.timeout(timeoutMs),
+    headers: { Authorization: `Bearer ${INTERNAL_API_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const out = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(out.error || `worker HTTP ${resp.status}`);
+  return out;
+}
+const worker = {
+  configured: Boolean(WORKER_URL),
+  render: (body) => workerCall('/render', body, 45_000),
+  extract: (body) => workerCall('/extract', body, 30_000),
+};
+
 const STUDIO_HTML = path.join(__dirname, 'studio.html');
 const handleStudio = createStudio({
   json, readBody,
+  worker: worker.configured ? worker : null,
+  colgate: require('./colgate.js'),
   // Public values for Google's sharing dialog in the Studio page.
   googleBrowser: GOOGLE_CLIENT_ID ? {
     client_id: GOOGLE_CLIENT_ID,

@@ -626,6 +626,13 @@ const TOOL_LABEL = {
   read_doc: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a document`,
   read_slides: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a slide deck`,
   attach_sheet_data: (i, s) => `${s === 'running' ? 'Attaching' : 'Attached'} sheet data${i?.name ? ` as \u201c${i.name}\u201d` : ''}`,
+  list_folder: (i, s) => s === 'running' ? 'Looking in a folder' : 'Looked in a folder',
+  name_app: (i, s) => s === 'running' ? 'Naming the app' : 'Named the app',
+  read_file: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a file`,
+  find_form: (i, s) => `${s === 'running' ? 'Finding' : 'Found'} a form${i?.query ? ` (\u201c${i.query}\u201d)` : ''}`,
+  colgate_search: (i, s) => `${s === 'running' ? 'Searching' : 'Searched'} colgate.edu${i?.query ? ` for \u201c${i.query}\u201d` : ''}`,
+  colgate_page: (i, s) => `${s === 'running' ? 'Reading' : 'Read'} a colgate.edu page`,
+  check_preview: (i, s) => s === 'running' ? 'Checking the app in a browser' : s === 'failed' ? 'Could not check the app' : 'Checked the app in a browser',
 };
 function showTool(activity, acts, t) {
   let line = acts.get(t.id);
@@ -887,6 +894,9 @@ function advice() {
   if (others.length) {
     return { rec: 'snapshot', refresh: true, why: `It was written from ${others.map((x) => q(x.name)).join(', ')}. That text is part of the page, so a snapshot is right; it won\u2019t change by itself when the documents do. When they change, refresh it and update the snapshot.` };
   }
+  if (/foundry\.saveSheet\s*\(/.test(v?.html || '')) {
+    return { rec: 'app', why: 'It has an export to Google Sheets. As a Google app that saves a new Sheet in each person\u2019s Drive; a snapshot can only download a CSV.' };
+  }
   if (/localStorage|indexedDB/.test(v?.html || '')) {
     return { rec: 'snapshot', why: 'It saves entries only in each person\u2019s own browser; nobody else sees them. If entries should be collected in one place, ask for them to go to a Google Sheet; that will need a Google app.' };
   }
@@ -964,6 +974,7 @@ async function publishApp() {
   if (!confirm((update ? 'Update the live Google app to this version?\n\n' : 'Publish this as a Google app?\n\n')
     + 'It runs on Google Apps Script as whoever opens it, restricted to colgate.edu.'
     + (sets.length ? ` It reads ${sets.map((d) => `\u201c${d.source}\u201d`).join(', ')} live, so each person sees only what the sheet\u2019s own Google sharing allows. No copy of the data goes into the gallery.` : '')
+    + (/foundry\.saveSheet\s*\(/.test(S.version.html) ? ' Its export button saves new Sheets to the viewer\u2019s own Drive (only files it creates).' : '')
     + (S.project.gallery_id && !update ? '\n\nIt replaces the snapshot in the gallery.' : '')
     + '\n\nFirst-time viewers approve its Google permissions once.')) return;
   $('#publishBtn').disabled = true;

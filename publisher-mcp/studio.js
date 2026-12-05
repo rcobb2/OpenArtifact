@@ -59,7 +59,17 @@ const AGENT_FORMAT = `How to work:
 - When the person mentions one of their documents, use search_drive to find it (it covers
   My Drive, files shared with them and their shared drives), then read_sheet, read_doc or
   read_slides to see what is in it, and say which file you used. For a folder (a link with
-  /folders/, or a folder search_drive found), list_folder shows what is inside.
+  /folders/, or a folder search_drive found), list_folder shows what is inside. read_file reads
+  anything else: PDFs, Word, Excel, PowerPoint, CSV, Markdown and text files.
+- For a Google Form, find_form gives its questions and the sheet its responses go to; attach
+  that sheet with attach_sheet_data to show the responses.
+- For facts Colgate publishes (offices, hours, policies, deadlines, departments, the catalog),
+  use colgate_search, then colgate_page on the best match. Link to the page you used in the
+  app, and don't invent details the page doesn't give.
+- After every write_artifact, call check_preview and look at the screenshots: fix JavaScript
+  errors, blank or broken sections, text that's hard to read in either mode, overlapping or
+  cut-off layout, and serious accessibility problems, then check again. Two rounds of fixes at
+  most; mention anything you couldn't fix.
   If a read tool says Google is not connected, tell the person in one sentence and stop.
 - To use a sheet's data in the app, call attach_sheet_data. The Foundry gives the app every
   row (up to 20,000), so never copy rows into the HTML yourself and never say the app can't
@@ -82,8 +92,10 @@ const AGENT_FORMAT = `How to work:
 - If the request is unclear, ask one short question instead of building.`;
 
 const RULES = `Design (Colgate):
-- Clean, friendly, generous spacing. System font stack:
-  system-ui, -apple-system, "Segoe UI", Roboto, sans-serif.
+- Clean, friendly, generous spacing. Colgate's typeface (Messina) is licensed and not available,
+  so use what its identity guidelines name instead: Arial for sans-serif
+  (font-family: Arial, Helvetica, system-ui, sans-serif) and Times New Roman for serif headings
+  when a more formal look suits ("Times New Roman", Times, serif). Never load web fonts.
 - Light and dark mode, following the viewer's system setting. Define every color once as a
   CSS variable and switch them with prefers-color-scheme; never hard-code a color elsewhere.
   Start the stylesheet with exactly these, then use var(--…) everywhere (charts and SVG too):
@@ -96,18 +108,57 @@ const RULES = `Design (Colgate):
   --accent fills buttons and highlights (with --on-accent text on top); --accent-text is for
   maroon-colored text and links, which needs the lighter shade in dark mode to stay readable.
   Cards: var(--surface) with a 1px var(--border) border and 8px radius.
+- Colgate maroon (#821019) is always the dominant color. For charts and extra distinction use,
+  in this order: maple red #E10028, shadow gray #5A646E, mid gray #A0A5AA, winter gray #D2D4D6,
+  then sparingly lake blue #004682, sky blue #0096C8, shaded green #005F46, summer green #64A50A,
+  autumn yellow #F0AA00, autumn orange #FF6914. Check text on them stays readable in both modes.
+- Colgate's marks are built in; show them with foundry.asset(NAME) as an image src:
+  'colgate-logo-maroon.svg' (wordmark for light backgrounds), 'colgate-logo-white.svg' (wordmark
+  for dark or maroon backgrounds) and 'colgate-c.png' (the C mark). For a header that works in
+  both modes, put both wordmarks in and show one with the prefers-color-scheme media query. Never
+  stretch, recolor or redraw them.
 - Responsive: works on a phone and a laptop. Accessible: labels on inputs, real buttons,
   enough contrast in both modes.
 - Put all CSS in a <style> tag and all JavaScript in a <script> tag in the same file.
 
+Libraries (vetted; use these exact addresses when one helps, otherwise plain JavaScript):
+- Charts: https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js
+- Custom visualizations: https://cdn.jsdelivr.net/npm/d3@7.9.2/dist/d3.min.js
+- Maps: https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js and its CSS
+  https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css (OpenStreetMap tiles load as images)
+- Sortable, filterable tables: https://cdn.jsdelivr.net/npm/tabulator-tables@6.7.1/dist/js/tabulator.min.js
+  with https://cdn.jsdelivr.net/npm/tabulator-tables@6.7.1/dist/css/tabulator.min.css
+- Markdown to HTML: https://cdn.jsdelivr.net/npm/marked@18.4.0/lib/marked.umd.js, always cleaned with
+  https://cdn.jsdelivr.net/npm/dompurify@3.5.1/dist/purify.min.js before it goes into the page
+- Diagrams and flowcharts: https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.min.js
+- Dates: https://cdn.jsdelivr.net/npm/dayjs@1.11.23/dayjs.min.js
+- Fuzzy search: https://cdn.jsdelivr.net/npm/fuse.js@7.1.0/dist/fuse.min.js
+- CSV parsing: https://cdn.jsdelivr.net/npm/papaparse@5.7.1/papaparse.min.js
+- Excel export: https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js
+- PDF export: https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js
+- Icons: https://cdn.jsdelivr.net/npm/lucide@1.88.0/dist/umd/lucide.min.js
+- QR codes: https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.min.js
+
+The Foundry helper (always present, no import):
+- await foundry.data('NAME') -> { headers, rows } for data attached to the app.
+- foundry.asset('NAME') -> an image URL for a built-in Colgate mark or a picture the person attached.
+- await foundry.saveSheet('Title', { headers, rows }) -> saves rows as a NEW Google Sheet in the
+  viewer's Drive and resolves to { url } in a published Google app; in the preview and gallery
+  copies it downloads a CSV instead and resolves to { downloaded: true }. Offer it as an "Export
+  to Google Sheets" button where people would want the data; say which it did when it finishes.
+
 Rules (these are checked; a file that breaks one cannot be saved):
 - No external scripts or styles except from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/ or
-  unpkg.com, always pinned to an exact version. Prefer plain JavaScript and inline SVG.
+  unpkg.com, always pinned to an exact version. Prefer the libraries above.
+- The JavaScript must parse; a syntax error stops the whole app.
 - No API keys, tokens or passwords, not even placeholders.
-- No analytics, tracking, or calls to outside services. No web fonts from outside hosts.
-- The frame has no access to the network's logins, cookies or storage. If the app needs data,
-  embed sample data in the file and say so. Downloads (Blob URLs with <a download>), forms,
-  alerts and opening new tabs all work.`;
+- No analytics or tracking. No web fonts from outside hosts.
+- Requests to outside servers (fetch, XMLHttpRequest, WebSocket) are blocked unless a Foundry
+  admin approved the server. Images and links to other sites are fine.
+- The frame has no access to the network's logins, cookies or storage (localStorage is blocked
+  in the preview). Use the person's own data through the Foundry; use sample data only when
+  they have none, and say so. Downloads (Blob URLs with <a download>), forms, alerts and opening
+  new tabs all work.`;
 
 const SYSTEM_PROMPT = [INTRO, CHAT_FORMAT, RULES].join('\n\n');
 const AGENT_PROMPT = [INTRO, AGENT_FORMAT, RULES].join('\n\n');
@@ -233,9 +284,34 @@ const describeAttachments = (atts) => (atts.length
   : '');
 
 /** foundry.asset values for the attachment names this app's code mentions. */
+/**
+ * Colgate's brand marks, available to every app by name. The wordmark comes
+ * from colgate.edu (white, and the same in Colgate Maroon for light
+ * backgrounds); the C is the athletic mark. A picture the person attached
+ * under the same name wins.
+ */
+const BRAND_ASSETS = {
+  'colgate-logo-maroon.svg': 'image/svg+xml',
+  'colgate-logo-white.svg': 'image/svg+xml',
+  'colgate-c.png': 'image/png',
+};
+const brandCache = new Map();
+function brandDataUrl(name) {
+  if (!brandCache.has(name)) {
+    const bytes = fs.readFileSync(path.join(__dirname, 'brand', name));
+    brandCache.set(name, `data:${BRAND_ASSETS[name]};base64,${bytes.toString('base64')}`);
+  }
+  return brandCache.get(name);
+}
+
 function usedAssets(html, project) {
   const names = new Set([...String(html).matchAll(/foundry\.asset\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]));
   const out = {};
+  for (const name of names) {
+    if (BRAND_ASSETS[name]) {
+      try { out[name] = brandDataUrl(name); } catch { /* missing from this build */ }
+    }
+  }
   for (const a of project.attachments || []) {
     if (names.has(a.name)) {
       try { out[a.name] = attachmentDataUrl(project, a); } catch { /* file gone */ }
@@ -277,6 +353,26 @@ window.foundry = window.foundry || {
     var el = document.getElementById('foundry-assets');
     var all = el ? JSON.parse(el.textContent) : {};
     return all[name] || '';
+  },
+  // A new Google Sheet in the viewer's Drive (published Google app), or a
+  // CSV download where there is no Google access (preview, gallery copy).
+  saveSheet: function (title, data) {
+    title = String(title || 'Export').slice(0, 100);
+    var headers = (data && data.headers) || [], rows = (data && data.rows) || [];
+    if (window.google && google.script && google.script.run) {
+      return new Promise(function (resolve, reject) {
+        google.script.run.withSuccessHandler(resolve)
+          .withFailureHandler(function (e) { reject(new Error((e && e.message) || String(e))); })
+          .saveSheet(title, headers, rows);
+      });
+    }
+    var cell = function (v) { v = v == null ? '' : String(v); return /[",\\r\\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var csv = [headers].concat(rows).map(function (r) { return r.map(cell).join(','); }).join('\\r\\n');
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\\ufeff' + csv], { type: 'text/csv' }));
+    a.download = title.replace(/[\\/:*?"<>|]+/g, '-') + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    return Promise.resolve({ downloaded: true, url: null });
   }
 };
 // Requests to servers an admin hasn't approved are blocked; tell the Studio
@@ -521,6 +617,54 @@ const STUDIO_TOOLS = [
     },
   },
   {
+    name: 'check_preview',
+    description: 'Open the latest version in a real browser, the way people will see it, and report back: '
+      + 'a screenshot, JavaScript errors, blocked or failed requests, accessibility problems and the visible '
+      + 'text. Call it after write_artifact and fix what it finds.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scheme: { type: 'string', enum: ['both', 'light', 'dark'], description: 'Color mode(s) to check. Default both.' },
+        device: { type: 'string', enum: ['desktop', 'phone'], description: 'Screen size. Default desktop.' },
+      },
+    },
+  },
+  {
+    name: 'read_file',
+    description: 'Read any file from Drive by id or link: Google Docs, Sheets and Slides, PDFs, Word, Excel, '
+      + 'PowerPoint, CSV, Markdown and text. Returns its text (Excel also as rows).',
+    inputSchema: {
+      type: 'object', required: ['file'],
+      properties: { file: { type: 'string', description: 'The file id or link.' } },
+    },
+  },
+  {
+    name: 'find_form',
+    description: 'Find Google Forms by name, with their questions and the sheet their responses go to '
+      + '(attach that sheet with attach_sheet_data to use the responses).',
+    inputSchema: {
+      type: 'object', required: ['query'],
+      properties: { query: { type: 'string', description: 'Words from the form\'s name.' } },
+    },
+  },
+  {
+    name: 'colgate_search',
+    description: "Find pages on Colgate's public website (colgate.edu) by topic, e.g. \"registrar final exams\" "
+      + 'or "dining hours". Returns page addresses; read one with colgate_page.',
+    inputSchema: {
+      type: 'object', required: ['query'],
+      properties: { query: { type: 'string', description: 'A few words describing the topic.' } },
+    },
+  },
+  {
+    name: 'colgate_page',
+    description: 'Read a page on colgate.edu or one of its subdomains (catalog, calendar, ...) as text, links kept.',
+    inputSchema: {
+      type: 'object', required: ['url'],
+      properties: { url: { type: 'string', description: 'A colgate.edu address.' } },
+    },
+  },
+  {
     name: 'list_folder',
     description: 'List the files and subfolders in a Google Drive folder (My Drive or a shared drive), '
       + 'folders first. Returns names, types and links; read files with the read tools.',
@@ -593,7 +737,7 @@ const STUDIO_TOOLS = [
 const TOOLS_VERSION = crypto.createHash('sha256').update(JSON.stringify(STUDIO_TOOLS)).digest('hex').slice(0, 10);
 
 /** Run one Studio tool for a build. Returns MCP tool-result content. */
-async function runTool(project, name, args, { google, gallery }) {
+async function runTool(project, name, args, { google, gallery, worker, colgate }) {
   const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
   if (name === 'write_artifact') {
     const html = String(args?.html || '').trim();
@@ -637,6 +781,70 @@ async function runTool(project, name, args, { google, gallery }) {
     save(project);
     liveTurns.get(project.id)?.('name', { title: project.title, slug: project.slug || null });
     return text(done.length ? `Named the app: ${done.join(', ')}.` : 'The person already named this app; keep their name.');
+  }
+  if (name === 'check_preview') {
+    const v = project.versions.at(-1);
+    if (!v) return text('There is no version yet. Build one with write_artifact first.', true);
+    if (!worker) return text('Preview checks are not set up on this server; skip this step.', true);
+    const schemes = args?.scheme === 'light' || args?.scheme === 'dark' ? [args.scheme] : ['light', 'dark'];
+    const size = args?.device === 'phone' ? { width: 390, height: 780 } : { width: 1280, height: 800 };
+    const html = withData(v.html, project);
+    try {
+      const shots = await Promise.all(schemes.map((scheme) => worker.render({ html, scheme, ...size, wait_ms: 3500 })));
+      const content = [];
+      shots.forEach((r, i) => {
+        content.push({ type: 'image', data: r.png, mimeType: 'image/png' });
+        content.push({ type: 'text', text: `${schemes[i]} mode, ${size.width}x${size.height}:\n${previewReport(r)}` });
+      });
+      return { content, isError: false };
+    } catch (e) {
+      return text(`The preview check failed: ${e.message}`, true);
+    }
+  }
+  if (name === 'read_file') {
+    if (!args?.file) return text('Say which file: an id or link.', true);
+    try {
+      const out = await google.readFile(project.owner, args.file);
+      if (out === null) {
+        liveTurns.get(project.id)?.('connect', { what: 'docs' });
+        return text('Reading file contents needs the Docs connector, which the person has not turned on. '
+          + 'Tell them to click "Connect Google Docs" in the Studio, then ask again.', true);
+      }
+      liveTurns.get(project.id)?.('data', { name: out.name, link: out.link });
+      return text(JSON.stringify(out, null, 2));
+    } catch (e) {
+      return text(`Could not read that file: ${e.message}`, true);
+    }
+  }
+  if (name === 'find_form') {
+    const query = String(args?.query || '').trim();
+    if (!query) return text('Give a few words from the form\'s name.', true);
+    try {
+      const forms = await google.findForms(project.owner, query);
+      if (forms === null) {
+        liveTurns.get(project.id)?.('connect', { what: 'docs' });
+        return text('Reading Google Forms needs the person to connect (or reconnect) Google Docs in the Studio, '
+          + 'which now includes Forms. Tell them in one sentence, then stop.', true);
+      }
+      return text(forms.length ? JSON.stringify(forms, null, 2) : `No forms match "${query}".`);
+    } catch (e) {
+      return text(`Could not search forms: ${e.message}`, true);
+    }
+  }
+  if (name === 'colgate_search' || name === 'colgate_page') {
+    if (!colgate) return text('colgate.edu lookups are not set up on this server.', true);
+    try {
+      if (name === 'colgate_search') {
+        const query = String(args?.query || '').trim();
+        if (!query) return text('Give a few words describing the topic.', true);
+        const hits = await colgate.searchColgate(query);
+        return text(hits.length ? JSON.stringify(hits, null, 2) : `No colgate.edu pages match "${query}". Try other words.`);
+      }
+      const page = await colgate.readColgatePage(String(args?.url || ''));
+      return text(JSON.stringify(page, null, 2));
+    } catch (e) {
+      return text(`colgate.edu: ${e.message}`, true);
+    }
   }
   if (name === 'list_folder') {
     if (!args?.folder) return text('Give the folder link or id.', true);
@@ -720,8 +928,29 @@ async function runTool(project, name, args, { google, gallery }) {
   return text(`Unknown tool ${name}`, true);
 }
 
+/** What the agent reads from a preview check, besides the screenshot. */
+function previewReport(r) {
+  const lines = [];
+  const policy = (r.failed_requests || []).filter((f) => /csp|content-security/i.test(f.error || ''));
+  const failed = (r.failed_requests || []).filter((f) => !policy.includes(f));
+  if (r.exceptions?.length) lines.push('JavaScript errors:\n' + r.exceptions.map((x) => `- ${x.text}${x.line ? ` (line ${x.line})` : ''}`).join('\n'));
+  const logged = (r.console || []).filter((c) => c.level === 'error');
+  if (logged.length) lines.push('Console errors:\n' + logged.map((c) => `- ${c.text}`).join('\n'));
+  if (policy.length) lines.push('Blocked by the Foundry (outside server not approved):\n' + policy.map((f) => `- ${f.url}`).join('\n'));
+  if (failed.length) lines.push('Failed requests:\n' + failed.map((f) => `- ${f.url}: ${f.error}`).join('\n'));
+  const axe = r.axe?.violations || [];
+  const serious = axe.filter((x) => x.impact === 'serious' || x.impact === 'critical');
+  if (axe.length) {
+    lines.push('Accessibility:\n' + axe.slice(0, 12).map((x) => `- [${x.impact}] ${x.help} (${x.nodes} element${x.nodes === 1 ? '' : 's'}, e.g. ${(x.targets || [])[0] || '?'})`).join('\n'));
+  }
+  if (!lines.length) lines.push('No errors, failed requests or accessibility problems found.');
+  else if (!r.exceptions?.length && !logged.length && !serious.length) lines.push('Nothing serious; minor items are optional.');
+  lines.push(`Visible text (start): ${String(r.text || '').replace(/\s+/g, ' ').slice(0, 600) || '(none: the page looks blank)'}`);
+  return lines.join('\n\n');
+}
+
 /** Minimal MCP (Streamable HTTP, JSON responses) for the agent harness. */
-async function handleMcp(req, res, ticket, { json, readBody, google, gallery }) {
+async function handleMcp(req, res, ticket, { json, readBody, google, gallery, worker, colgate }) {
   const project = projectForTicket(ticket);
   if (!project) return json(res, 401, { error: 'Unknown or expired ticket' });
   if (req.method === 'GET') { res.writeHead(405, { Allow: 'POST' }); return res.end(); }
@@ -744,7 +973,7 @@ async function handleMcp(req, res, ticket, { json, readBody, google, gallery }) 
     if (m.method === 'tools/list') return reply({ tools: STUDIO_TOOLS });
     if (m.method === 'tools/call') {
       const fresh = load(project.id) || project; // pick up versions written earlier this turn
-      return reply(await runTool(fresh, m.params?.name, m.params?.arguments || {}, { google, gallery }));
+      return reply(await runTool(fresh, m.params?.name, m.params?.arguments || {}, { google, gallery, worker, colgate }));
     }
     return { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `Method not found: ${m.method}` } };
   };
@@ -770,6 +999,24 @@ function buildAppsScript(project, version) {
   const sets = Object.entries(project.data || {});
   const datasets = Object.fromEntries(sets.map(([name, d]) => [name, { file: d.file, range: d.range, source: d.source }]));
   const owner = project.owner;
+  // foundry.saveSheet: only apps that use it get the code and the permission
+  // (drive.file: just the files this app creates).
+  const saves = /foundry\.saveSheet\s*\(/.test(version.html);
+  const saveCode = saves ? `
+/** Called by foundry.saveSheet(title, {headers, rows}): a new Sheet in the viewer's Drive. */
+function saveSheet(title, headers, rows) {
+  rows = rows || [];
+  if (rows.length > 50000) throw new Error('That is more than 50,000 rows; save fewer at once.');
+  var ss = Sheets.Spreadsheets.create({ properties: { title: String(title).slice(0, 100) } });
+  var values = [headers || []].concat(rows).map(function (r) {
+    return (r || []).map(function (v) { return v == null ? '' : v; });
+  });
+  if (values.length && values[0].length) {
+    Sheets.Spreadsheets.Values.update({ values: values }, ss.spreadsheetId, 'A1', { valueInputOption: 'RAW' });
+  }
+  return { url: ss.spreadsheetUrl, id: ss.spreadsheetId };
+}
+` : '';
   const code = `/**
  * Generated by Colgate App Foundry Studio from "${project.title.replace(/\*\//g, '')}". Edits here are
  * replaced on the next publish from the Studio.
@@ -798,13 +1045,13 @@ function getDataset(name) {
   }
   return { headers: values[0] || [], rows: values.slice(1) };
 }
-`;
-  const scopes = sets.length ? [`${G}spreadsheets.readonly`] : [];
+${saveCode}`;
+  const scopes = [...(sets.length ? [`${G}spreadsheets.readonly`] : []), ...(saves ? [`${G}drive.file`] : [])];
   const manifest = {
     timeZone: 'America/New_York',
     exceptionLogging: 'STACKDRIVER',
     runtimeVersion: 'V8',
-    ...(sets.length ? { dependencies: { enabledAdvancedServices: [{ userSymbol: 'Sheets', serviceId: 'sheets', version: 'v4' }] } } : {}),
+    ...(sets.length || saves ? { dependencies: { enabledAdvancedServices: [{ userSymbol: 'Sheets', serviceId: 'sheets', version: 'v4' }] } } : {}),
     oauthScopes: scopes,
     webapp: { access: 'DOMAIN', executeAs: 'USER_ACCESSING' },
   };
@@ -871,7 +1118,7 @@ async function chooseSlug(gallery, project, requested) {
  *   POST /studio/api/projects/:id/turns  { prompt } -> streamed reply (SSE)
  *   POST /studio/api/projects/:id/save   { version } -> gallery card
  */
-function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, apps, drive, googleBrowser = null }) {
+function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, apps, drive, googleBrowser = null, worker = null, colgate = null }) {
   const agentMode = Boolean(AGENT_URL);
   const configured = Boolean(MODEL && (agentMode || MODEL_URL));
 
@@ -959,7 +1206,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
     // The agent harness's tool endpoint: authorized by the build's ticket,
     // not a browser session, so it sits outside forward_auth.
     const mcp = p.match(/^\/studio-mcp\/([A-Za-z0-9_-]+)$/);
-    if (mcp) return handleMcp(req, res, mcp[1], { json, readBody, google, gallery });
+    if (mcp) return handleMcp(req, res, mcp[1], { json, readBody, google, gallery, worker, colgate });
 
     const email = String(req.headers['x-forwarded-email'] || '').trim().toLowerCase();
     if (!email) return json(res, 401, { error: 'Not signed in' });

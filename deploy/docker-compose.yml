@@ -165,12 +165,38 @@ services:
       # the Studio tools at STUDIO_MCP_BASE/<ticket>.
       STUDIO_AGENT_URL: "${STUDIO_AGENT_URL:-}"
       STUDIO_MCP_BASE: "${STUDIO_MCP_BASE:-}"
+      # The worker renders and reads untrusted apps and files for the Studio.
+      WORKER_URL: "http://foundry-worker:8090"
     volumes:
       - publisher_data:/data
     depends_on:
       - openartifact
+    # worker_net is how it reaches foundry-worker; see that service.
     networks:
       - foundry_net
+      - worker_net
+
+  # Runs untrusted app code and files (headless Chromium, PDF/Office parsers)
+  # in isolation. It holds no Google tokens; its only secret is the bearer
+  # token callers present. Only publisher-mcp talks to it.
+  #
+  # It is deliberately NOT on foundry_net: a page it renders can run any
+  # script, so it must not be able to reach Dex, the gallery or the publisher.
+  # worker_net is an ordinary bridge, so it keeps internet egress (CDN
+  # scripts, map tiles). The renderer also blocks internal addresses itself.
+  foundry-worker:
+    build: ../foundry-worker
+    restart: unless-stopped
+    expose:
+      - "8090"
+    environment:
+      PORT: "8090"
+      WORKER_TOKEN: "${PUBLISHER_INTERNAL_TOKEN:?}"
+    shm_size: "1gb"
+    mem_limit: "1500m"
+    pids_limit: 512
+    networks:
+      - worker_net
 
 volumes:
   caddy_data:
@@ -181,4 +207,6 @@ volumes:
 
 networks:
   foundry_net:
+    driver: bridge
+  worker_net:
     driver: bridge

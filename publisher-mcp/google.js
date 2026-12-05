@@ -20,6 +20,7 @@ const DRIVE_UPLOAD_API = process.env.GOOGLE_DRIVE_UPLOAD_API || 'https://www.goo
 const FOLDER_NAME = 'Colgate App Foundry';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const SLIDES_API = process.env.GOOGLE_SLIDES_API || 'https://slides.googleapis.com/v1';
+const FORMS_API = process.env.GOOGLE_FORMS_API || 'https://forms.googleapis.com/v1';
 
 /** Caps on what one read hands the model, so a big file cannot flood it. */
 const MAX_DOC_CHARS = 30_000;
@@ -244,6 +245,98 @@ function fileId(ref) {
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}\n\n[cut off: the file continues]` : text);
 
+// ------------------------------------------------------------ any Drive file
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_FILE_CHARS = 50_000;
+/** Read here directly; everything else (PDF, Office) goes to the worker. */
+const TEXT_MIME = /^(text\/(plain|csv|markdown|x-markdown|tab-separated-values)|application\/json)$/;
+const OFFICE_OR_PDF = new Set([
+  'application/pdf', 'text/html',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+]);
+
+/**
+ * Any file the person can open: Google Docs, Sheets and Slides through their
+ * own readers, plain text directly, and PDF / Word / Excel / PowerPoint
+ * through `extract` (the isolated worker), which never runs in this process.
+ */
+async function readAnyFile(token, ref, { extract } = {}) {
+  let id = fileId(ref);
+  let meta = await get(token, `${DRIVE_API}/files/${id}?fields=id,name,mimeType,size,webViewLink,shortcutDetails&supportsAllDrives=true`);
+  if (meta.mimeType === 'application/vnd.google-apps.shortcut' && meta.shortcutDetails?.targetId) {
+    id = meta.shortcutDetails.targetId;
+    meta = await get(token, `${DRIVE_API}/files/${id}?fields=id,name,mimeType,size,webViewLink&supportsAllDrives=true`);
+  }
+  const base = { name: meta.name, link: meta.webViewLink, type: meta.mimeType };
+  if (meta.mimeType === MIME.doc) return { ...base, ...(await readDoc(token, id)) };
+  if (meta.mimeType === MIME.sheet) return { ...base, ...(await readSheet(token, id)) };
+  if (meta.mimeType === MIME.slides) return { ...base, ...(await readSlides(token, id)) };
+  if (meta.mimeType === FOLDER_MIME) throw new GoogleError(400, `"${meta.name}" is a folder; use list_folder.`);
+  if (meta.mimeType === FORM_MIME) throw new GoogleError(400, `"${meta.name}" is a Google Form; use find_form to get its questions and response sheet.`);
+  if (String(meta.mimeType).startsWith('application/vnd.google-apps.')) {
+    throw new GoogleError(415, `Can't read ${meta.mimeType.replace('application/vnd.google-apps.', 'Google ')} files.`);
+  }
+  if (Number(meta.size || 0) > MAX_FILE_BYTES) throw new GoogleError(413, `"${meta.name}" is over 20 MB.`);
+  if (!TEXT_MIME.test(meta.mimeType) && !OFFICE_OR_PDF.has(meta.mimeType)) {
+    throw new GoogleError(415, `Can't read ${meta.mimeType} files yet.`);
+  }
+  const resp = await fetch(`${DRIVE_API}/files/${id}?alt=media&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!resp.ok) throw new GoogleError(resp.status, `Could not download "${meta.name}" (HTTP ${resp.status}).`);
+  const bytes = Buffer.from(await resp.arrayBuffer());
+  let out;
+  if (TEXT_MIME.test(meta.mimeType)) {
+    out = { format: meta.mimeType, text: bytes.toString('utf8').replace(/^\uFEFF/, '') };
+  } else {
+    if (!extract) throw new GoogleError(503, 'Reading PDF and Office files is not set up on this server.');
+    out = await extract({ name: meta.name, mime: meta.mimeType, data: bytes.toString('base64') });
+  }
+  const text = String(out.text || '');
+  return {
+    ...base, format: out.format, text: text.slice(0, MAX_FILE_CHARS),
+    truncated: Boolean(out.truncated) || text.length > MAX_FILE_CHARS,
+    ...(out.pages ? { pages: out.pages } : {}), ...(out.slides ? { slides: out.slides } : {}),
+    ...(out.sheets ? { sheets: out.sheets.map((sh) => ({ name: sh.name, rows: sh.rows.slice(0, 50), total_rows: sh.rows.length })) } : {}),
+  };
+}
+
+// ------------------------------------------------------------------- forms
+const FORM_MIME = 'application/vnd.google-apps.form';
+
+/**
+ * Google Forms matching a name, with their questions and the sheet their
+ * responses go to (read that with read_sheet or attach_sheet_data).
+ */
+async function findForms(token, query, { limit = 5 } = {}) {
+  const term = String(query).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const q = new URL(`${DRIVE_API}/files`);
+  q.searchParams.set('q', `mimeType='${FORM_MIME}' and name contains '${term}' and trashed=false`);
+  q.searchParams.set('fields', 'files(id,name,webViewLink,modifiedTime)');
+  q.searchParams.set('orderBy', 'modifiedTime desc');
+  q.searchParams.set('pageSize', String(limit));
+  q.searchParams.set('corpora', 'allDrives');
+  q.searchParams.set('includeItemsFromAllDrives', 'true');
+  q.searchParams.set('supportsAllDrives', 'true');
+  const { files = [] } = await get(token, q.toString());
+  return Promise.all(files.map(async (f) => {
+    try {
+      const form = await get(token, `${FORMS_API}/forms/${f.id}`);
+      return {
+        id: f.id, name: f.name, link: f.webViewLink, modified: f.modifiedTime,
+        responder_link: form.responderUri || null,
+        response_sheet: form.linkedSheetId
+          ? { id: form.linkedSheetId, link: `https://docs.google.com/spreadsheets/d/${form.linkedSheetId}/edit` }
+          : null,
+        questions: (form.items || []).filter((i) => i.questionItem || i.questionGroupItem).slice(0, 40)
+          .map((i) => i.title || '(untitled question)'),
+      };
+    } catch (e) {
+      return { id: f.id, name: f.name, link: f.webViewLink, error: e.message };
+    }
+  }));
+}
+
 /** A Google Doc as Markdown (plain text if Markdown export is unavailable). */
 async function readDoc(token, ref) {
   const id = fileId(ref);
@@ -399,6 +492,6 @@ async function canSee(token, ids) {
 
 module.exports = {
   saveHtmlToDrive, canSee,
-  discoverProjects, searchDrive, listFolder, readDoc, readSheet, readSheetData, readSlides, fileId,
+  discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, fileId,
   classify, pickWebApp, GoogleError, SCRIPT_API,
 };
