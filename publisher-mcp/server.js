@@ -40,6 +40,14 @@ const PUBLIC_SCHEME = process.env.PUBLIC_SCHEME || 'https';
 const PUBLIC_BASE = `${PUBLIC_SCHEME}://${FOUNDRY_HOST}`;
 const GALLERY = (process.env.GALLERY_INTERNAL_URL || 'http://openartifact:4747').replace(/\/$/, '');
 const INTERNAL_API_TOKEN = process.env.INTERNAL_API_TOKEN || '';
+// Proof that a request came through the Foundry's Caddy, which adds it after
+// forward_auth. Without it, X-Forwarded-Email is ignored: anything else that
+// can reach this port (the worker, whose network this service must share)
+// could otherwise claim to be anyone.
+const EDGE_TOKEN = process.env.EDGE_TOKEN || '';
+// The worker gets its own token, so a compromised renderer holds nothing the
+// gallery or this service would accept.
+const WORKER_TOKEN = process.env.WORKER_TOKEN || INTERNAL_API_TOKEN;
 const DEX_ISSUER = (process.env.DEX_ISSUER || `${PUBLIC_BASE}/dex`).replace(/\/$/, '');
 const MCP_CLIENT_ID = process.env.MCP_CLIENT_ID || 'claude-foundry';
 const ALLOWED_DOMAIN = (process.env.ALLOWED_EMAIL_DOMAIN || 'colgate.edu').toLowerCase();
@@ -617,7 +625,7 @@ const WORKER_URL = (process.env.WORKER_URL || '').replace(/\/$/, '');
 async function workerCall(route, body, timeoutMs) {
   const resp = await fetch(`${WORKER_URL}${route}`, {
     method: 'POST', signal: AbortSignal.timeout(timeoutMs),
-    headers: { Authorization: `Bearer ${INTERNAL_API_TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${WORKER_TOKEN}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   const out = await resp.json().catch(() => ({}));
@@ -783,7 +791,15 @@ h1{font-size:17px;margin:0 0 12px;color:#fab283}a{color:#fab283}</style></head>
 <body><div class="box"><h1>${esc(title)}</h1><div>${body}</div></div></body></html>`;
 
 // -------------------------------------------------------------------- boot
+const IDENTITY_HEADERS = ['x-forwarded-email', 'x-forwarded-user', 'x-forwarded-preferred-username', 'x-forwarded-groups'];
+function fromEdge(req) {
+  const got = String(req.headers['x-foundry-edge'] || '');
+  delete req.headers['x-foundry-edge'];
+  return got.length === EDGE_TOKEN.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(EDGE_TOKEN));
+}
+
 const server = http.createServer((req, res) => {
+  if (EDGE_TOKEN && !fromEdge(req)) for (const h of IDENTITY_HEADERS) delete req.headers[h];
   handle(req, res).catch((e) => {
     console.error(e);
     json(res, 500, { error: e.message || 'Internal error' });
@@ -796,6 +812,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`  identity via  ${DEX_ISSUER} (aud: ${MCP_CLIENT_ID})`);
   console.log(`  gallery       ${GALLERY}`);
   if (!INTERNAL_API_TOKEN) console.warn('  WARNING: INTERNAL_API_TOKEN is unset — gallery writes will be rejected');
+  if (!EDGE_TOKEN) console.warn('  WARNING: EDGE_TOKEN is unset — X-Forwarded-Email is trusted from any caller');
   if (!GOOGLE_CLIENT_ID && !DEMO) console.warn('  WARNING: GOOGLE_CLIENT_ID is unset — Apps Script publishing is disabled');
   if (DEMO) console.warn('  *** FOUNDRY_DEMO=1 — deployments are SIMULATED. Never use in production. ***');
 });

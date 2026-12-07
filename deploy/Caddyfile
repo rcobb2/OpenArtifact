@@ -42,6 +42,9 @@
 	request_header -X-Forwarded-Groups
 	request_header -X-Auth-Request-Email
 	request_header -X-Auth-Request-User
+	# Proof of having come through here, which publisher-mcp requires before
+	# it believes X-Forwarded-Email. Added below, after forward_auth.
+	request_header -X-Foundry-Edge
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -111,7 +114,9 @@
 				redir * /oauth2/start?rd={uri}
 			}
 		}
-		reverse_proxy publisher-mcp:8080
+		reverse_proxy publisher-mcp:8080 {
+			header_up X-Foundry-Edge {$FOUNDRY_EDGE_TOKEN}
+		}
 	}
 
 	# Everything else: the gallery, plus oauth2-proxy's own /oauth2/* endpoints.

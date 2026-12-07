@@ -20,6 +20,19 @@ const { spawn } = require('node:child_process');
 
 const PORTS = { dex: 4911, gallery: 4912, mcp: 4913, google: 4914, model: 4915, agentMcp: 4916, harness: 4917 };
 const GALLERY_TOKEN = 'internal-test-token';
+const EDGE_TOKEN = 'edge-proof-token';
+const WORKER_TOKEN = 'worker-only-token';
+// Play the Foundry's Caddy: requests to the publishers that carry an identity
+// get the edge proof, as they would after forward_auth. rawFetch skips it.
+const rawFetch = globalThis.fetch;
+globalThis.fetch = (url, opts = {}) => {
+  const h = opts.headers || {};
+  const toPublisher = new RegExp(`^http://localhost:(${PORTS.mcp}|${PORTS.agentMcp})/`).test(String(url));
+  if (toPublisher && Object.keys(h).some((k) => k.toLowerCase() === 'x-forwarded-email')) {
+    opts = { ...opts, headers: { ...h, 'X-Foundry-Edge': EDGE_TOKEN } };
+  }
+  return rawFetch(url, opts);
+};
 const AUDIENCE = 'claude-foundry';
 const ISSUER = `http://localhost:${PORTS.dex}/dex`;
 
@@ -505,7 +518,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     FOUNDRY_HOST: `localhost:${PORTS.mcp}`,
     GALLERY_INTERNAL_URL: `http://localhost:${PORTS.gallery}`,
     STUDIO_NET_TTL_MS: '0',
-    INTERNAL_API_TOKEN: GALLERY_TOKEN,
+    INTERNAL_API_TOKEN: GALLERY_TOKEN, EDGE_TOKEN, WORKER_TOKEN,
     DEX_ISSUER: ISSUER,
     MCP_CLIENT_ID: AUDIENCE,
     ALLOWED_EMAIL_DOMAIN: 'colgate.edu',
@@ -528,7 +541,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     FOUNDRY_HOST: `localhost:${PORTS.agentMcp}`, PUBLIC_SCHEME: 'http',
     GALLERY_INTERNAL_URL: `http://localhost:${PORTS.gallery}`,
     STUDIO_NET_TTL_MS: '0',
-    INTERNAL_API_TOKEN: GALLERY_TOKEN, DEX_ISSUER: ISSUER, MCP_CLIENT_ID: AUDIENCE,
+    INTERNAL_API_TOKEN: GALLERY_TOKEN, EDGE_TOKEN, WORKER_TOKEN, DEX_ISSUER: ISSUER, MCP_CLIENT_ID: AUDIENCE,
     ALLOWED_EMAIL_DOMAIN: 'colgate.edu',
     TOKEN_ENCRYPTION_KEY: tokenKey, TOKEN_DATA_DIR: path.join(tmp, 'mcp-agent'),
     GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
@@ -1204,7 +1217,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         /light mode, 1280x800/.test(report) && /dark mode/.test(report) && /Console errors:\n- boom/.test(report)
         && /Blocked by the Foundry[^\n]*\n- https:\/\/evil\.example\/x/.test(report) && /\[critical\] Images must have alternate text/.test(report), report);
       const renders = workerCalls.filter((c) => c.route === '/worker/render');
-      check('the worker is called with the service token, never a person\'s', renders.every((c) => c.auth === `Bearer ${GALLERY_TOKEN}`));
+      check('the worker is called with its own token, not the internal one or a person\'s', renders.every((c) => c.auth === `Bearer ${WORKER_TOKEN}`));
       check('it renders the app as the preview would: policy, helper and built-in logo',
         renders.length === 3 && /<meta http-equiv="Content-Security-Policy" content="connect-src/.test(renders[0].body.html)
         && /"colgate-logo-maroon\.svg":"data:image\/svg\+xml;base64,/.test(renders[0].body.html)
@@ -1241,6 +1254,17 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const without = buildAppsScript(proj, { html: '<!doctype html><h1>hi</h1>' });
       check('an app that doesn\'t gets neither', !/saveSheet/.test(without.files['Code.gs']) && JSON.parse(without.files['appsscript.json']).oauthScopes.length === 0);
       check('the injected helper and policy always parse', checkArtifact(withSave.files['index.html']).ok, JSON.stringify(checkArtifact(withSave.files['index.html'])));
+    }
+
+    console.log('\npublisher: identity only through the edge');
+    {
+      const base = `http://localhost:${PORTS.agentMcp}`;
+      const as = (headers) => rawFetch(`${base}/studio/api/projects`, { headers: { 'X-Forwarded-Email': 'fay@colgate.edu', ...headers } });
+      check('a forged X-Forwarded-Email without the edge proof is ignored', (await as({})).status === 401);
+      check('so is one with a wrong proof', (await as({ 'X-Foundry-Edge': 'guess' })).status === 401);
+      check('with the proof it is believed', (await as({ 'X-Foundry-Edge': EDGE_TOKEN })).status === 200);
+      const link = await rawFetch(`${base}/google/projects`, { headers: { 'X-Forwarded-Email': 'fay@colgate.edu' } });
+      check('Google routes too', link.status === 401);
     }
 
     console.log('\nstudio: outside servers need an admin');

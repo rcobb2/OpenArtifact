@@ -24,6 +24,9 @@ services:
       FOUNDRY_APEX: "${FOUNDRY_HOST}"
       CADDY_GLOBAL_OPTIONS: "${ACME_EMAIL:+email ${ACME_EMAIL}}"
       CADDY_TLS: "${TLS_CERT_FILE:+tls /certs/${TLS_CERT_FILE} /certs/${TLS_KEY_FILE:?set TLS_KEY_FILE with TLS_CERT_FILE}}"
+      # Sent to publisher-mcp after forward_auth; it ignores identity headers
+      # without it.
+      FOUNDRY_EDGE_TOKEN: "${PUBLISHER_INTERNAL_TOKEN:?}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./certs:/certs:ro
@@ -167,6 +170,9 @@ services:
       STUDIO_MCP_BASE: "${STUDIO_MCP_BASE:-}"
       # The worker renders and reads untrusted apps and files for the Studio.
       WORKER_URL: "http://foundry-worker:8090"
+      WORKER_TOKEN: "${WORKER_TOKEN:?}"
+      # Identity headers count only with Caddy's proof (FOUNDRY_EDGE_TOKEN).
+      EDGE_TOKEN: "${PUBLISHER_INTERNAL_TOKEN:?}"
     volumes:
       - publisher_data:/data
     depends_on:
@@ -191,7 +197,9 @@ services:
       - "8090"
     environment:
       PORT: "8090"
-      WORKER_TOKEN: "${PUBLISHER_INTERNAL_TOKEN:?}"
+      # Its own token: nothing else accepts it, so a compromised renderer
+      # gains nothing beyond the worker.
+      WORKER_TOKEN: "${WORKER_TOKEN:?}"
     shm_size: "1gb"
     mem_limit: "1500m"
     pids_limit: 512
