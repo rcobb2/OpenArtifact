@@ -34,6 +34,7 @@ whatever credentials the OpenCode server holds.
 
 import argparse
 import base64
+import hmac
 import json
 import os
 import queue
@@ -266,6 +267,11 @@ class Handler(BaseHTTPRequestHandler):
             stop.set()
 
     def do_POST(self):
+        # Off this machine (--bind 0.0.0.0) anyone who can reach the port could
+        # drive your OpenCode, so require the Foundry's STUDIO_MODEL_KEY.
+        token = os.environ.get("BRIDGE_TOKEN", "")
+        if token and not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {token}"):
+            return self.send_json(401, {"error": {"message": "unauthorized"}})
         if self.path.rstrip("/") == "/v1/agent/turn":
             return self.agent_turn(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"))
         if self.path.rstrip("/") != "/v1/chat/completions":
@@ -300,11 +306,13 @@ def main():
     global ARGS
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--port", type=int, default=8787)
-    p.add_argument("--bind", default="127.0.0.1")
+    p.add_argument("--bind", default="127.0.0.1")  # anything else needs BRIDGE_TOKEN
     p.add_argument("--server", help="OpenCode server URL; default is the local background service")
     p.add_argument("--default-model", default="claude-agent/sonnet")
     p.add_argument("--timeout", type=int, default=600)
     ARGS = p.parse_args()
+    if ARGS.bind not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("BRIDGE_TOKEN"):
+        raise SystemExit("--bind off loopback needs BRIDGE_TOKEN (the Foundry's STUDIO_MODEL_KEY)")
     print(f"opencode-bridge on http://{ARGS.bind}:{ARGS.port}/v1 -> {ARGS.server or 'local OpenCode service'}", flush=True)
     ThreadingHTTPServer((ARGS.bind, ARGS.port), Handler).serve_forever()
 

@@ -1148,7 +1148,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
     try {
       const resp = await fetch(`${AGENT_URL}/turn`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(MODEL_KEY ? { Authorization: `Bearer ${MODEL_KEY}` } : {}) },
         body: JSON.stringify({
           build_id: project.id, prompt: prompt + describeAttachments(atts), model: MODEL, system: `${AGENT_PROMPT}\n\n${networkNote()}`,
           files: atts.map((a) => ({ uri: attachmentDataUrl(project, a), name: a.name })),
