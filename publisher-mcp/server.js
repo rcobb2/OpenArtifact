@@ -26,7 +26,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
-const { deployAppsScript, deployExistingProject } = require('./deploy.js');
+const { deployAppsScript, deployExistingProject, enableEmbedding } = require('./deploy.js');
 const {
   discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, GoogleError,
 } = require('./google.js');
@@ -754,7 +754,7 @@ async function handleGoogleProjects(req, res, url, p) {
     return json(res, 200, { linked: true, can_publish: hasScopes(email, CAN_PUBLISH), projects });
   }
 
-  const m = p.match(/^\/google\/projects\/([A-Za-z0-9_-]{20,})\/deploy$/);
+  const m = p.match(/^\/google\/projects\/([A-Za-z0-9_-]{20,})\/(deploy|embed)$/);
   if (m && req.method === 'POST') {
     // The session cookie is SameSite=Lax, so a cross-site POST arrives without
     // it; checking the origin as well costs nothing.
@@ -769,10 +769,13 @@ async function handleGoogleProjects(req, res, url, p) {
     // Only something this person saw in their own gallery, and could edit.
     const seen = (await discoverFor(email, token)).find((pr) => pr.id === m[1]);
     if (!seen || !seen.canEdit) return json(res, 404, { error: 'Not one of your editable projects.' });
+    if (m[2] === 'embed' && !(seen.status === 'ready' && seen.launchUrl)) {
+      return json(res, 400, { error: 'Only a published colgate.edu web app that runs as the viewer can be shown inline.' });
+    }
     let result;
     try {
       const args = { accessToken: token, scriptId: m[1], launchUrl: seen.launchUrl || '' };
-      result = await deployExistingProject(args);
+      result = m[2] === 'embed' ? await enableEmbedding(args) : await deployExistingProject(args);
     } catch (e) {
       return json(res, 400, { error: e.message });
     }

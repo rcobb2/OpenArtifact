@@ -509,6 +509,24 @@ function resolveFolderSpec({ folder_id, folder } = {}) {
 }
 
 // --------------------------------------------------------------- artifacts
+/**
+ * Whether a Google app's deployed page can be shown in a frame here: the
+ * Foundry publishes it with ALLOWALL plus a guard that hides it on any other
+ * site (publisher-mcp/frameguard.js), and its stored bundle is that page.
+ * Apps published without the guard open in a new tab instead.
+ */
+const frameCache = new Map();
+function isFrameable(r) {
+  if (r.runtime !== 'apps-script' || !r.launch_url) return false;
+  const key = `${r.id}:${r.updated_at}`;
+  if (!frameCache.has(key)) {
+    let yes = false;
+    try { yes = fs.readFileSync(artifactDiskPath(r), 'utf8').includes('<style id="foundry-frame-guard">'); } catch {}
+    frameCache.set(key, yes);
+  }
+  return frameCache.get(key);
+}
+
 function rowToArtifact(r) {
   return r && {
     ...r,
@@ -516,6 +534,7 @@ function rowToArtifact(r) {
     scopes: JSON.parse(r.scopes || '[]'),
     folder_path: folderDisplayPath(r.folder_id),
     kind: artifactKind(r.filename),
+    frameable: isFrameable(r),
   };
 }
 
@@ -1442,8 +1461,8 @@ async function handle(req, res, ctx) {
     const a = getArtifact(m[1]);
     if (!a) throw httpError(404, 'Artifact not found');
     await assertCanView(user, a);
-    // Google apps refuse to be framed by other sites, so go straight there.
-    if (a.runtime === 'apps-script' && a.launch_url) {
+    // A Google app that can't be framed here opens at Google instead.
+    if (a.runtime === 'apps-script' && a.launch_url && !a.frameable) {
       return send(res, 302, '', { Location: a.launch_url, 'Cache-Control': 'no-store' });
     }
     const tagsHtml = a.tags.map(t => `<span class="tag">${escHtml(t)}</span>`).join('');

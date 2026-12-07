@@ -17,6 +17,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { insertGuard } = require('./frameguard.js');
 
 const MODEL_URL = (process.env.STUDIO_MODEL_URL || '').replace(/\/$/, '');
 const MODEL = process.env.STUDIO_MODEL || '';
@@ -1029,8 +1030,10 @@ var DATASETS = ${JSON.stringify(datasets, null, 2)};
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('index')
     .setTitle(${JSON.stringify(project.title)})
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
-  // Google's default X-Frame-Options: other sites can't frame the app.
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    // Lets the Foundry gallery show the app inline. Google can't limit this to
+    // one site, so index.html carries a guard that hides it anywhere else.
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
 /** Called by foundry.data(name) in the page. Reads the range live, as the viewer. */
@@ -1061,7 +1064,9 @@ ${saveCode}`;
   return {
     files: {
       // A published app keeps the approved list from when it was published.
-      'index.html': intoHead(version.html, cspMeta() + RUNTIME_SHIM + assetsBlock(version.html, project)),
+      // Framable by anyone (ALLOWALL, Code.gs), so it hides itself unless the
+      // frame is the Foundry's: see frameguard.js.
+      'index.html': insertGuard(intoHead(version.html, cspMeta() + RUNTIME_SHIM + assetsBlock(version.html, project))),
       'Code.gs': code,
       'appsscript.json': JSON.stringify(manifest, null, 2),
     },

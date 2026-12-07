@@ -820,6 +820,8 @@ const RUNTIME_GLYPH = { 'apps-script': '🅖' };
  * launch_url is already restricted to LAUNCH_URL_HOSTS by the server.
  */
 const STORED_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads';
+const LIVE_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups '
+  + 'allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation';
 
 const RUNTIME_NAME = { 'apps-script': 'Google Apps Script' };
 const isLiveApp = (a) => a.runtime && a.runtime !== 'static-preview';
@@ -833,16 +835,22 @@ const viewUrl = (a) => (isLiveApp(a) ? a.launch_url : '/raw/' + a.id);
  * URL there is nothing to show but its status.
  */
 function topOfCard(a) {
+  // Only Google apps published with the Foundry's frame guard can be framed.
+  if (isLiveApp(a) && a.launch_url && a.frameable) {
+    return `<div class="preview">
+        <iframe loading="lazy" sandbox="${LIVE_SANDBOX}" src="${esc(a.launch_url)}" title="${esc(a.title)}"></iframe>
+        <div class="shield"></div>
+        <a class="launch-btn overlay" href="${esc(a.launch_url)}" target="_blank" rel="noopener noreferrer">Launch ↗</a>
+      </div>`;
+  }
   if (!isLiveApp(a)) {
     return `<div class="preview">
         <iframe loading="lazy" sandbox="allow-scripts" src="/raw/${a.id}" title="${esc(a.title)}"></iframe>
         <div class="shield"></div>
       </div>`;
   }
-  // Google apps refuse framing by other sites, so they open in their own tab.
   const action = a.launch_url
-    ? `<a class="launch-btn" href="${esc(a.launch_url)}" target="_blank" rel="noopener noreferrer">Launch ↗</a>
-       <span class="g-status">Opens in Google, in a new tab</span>`
+    ? `<a class="launch-btn" href="${esc(a.launch_url)}" target="_blank" rel="noopener noreferrer">Launch ↗</a>`
     : `<span class="launch-note">${a.deploy_status === 'failed' ? 'Deploy failed' : 'Awaiting deployment'}</span>`;
   return `<div class="launch-panel">
       <div class="glyph">${RUNTIME_GLYPH[a.runtime] || '▸'}</div>
@@ -931,22 +939,25 @@ function openModal(a) {
   const frame = $('#modalFrame');
   const live = isLiveApp(a);
   // sandbox only takes effect on the next navigation, so set it before src.
-  frame.setAttribute('sandbox', live ? '' : STORED_SANDBOX);
+  frame.setAttribute('sandbox', live ? LIVE_SANDBOX : STORED_SANDBOX);
   $('#mRuntimeBar').classList.toggle('on', live);
-  if (live && a.launch_url) {
-    // Google apps refuse framing by other sites, so this only points there.
-    $('#mRuntimeText').textContent = `Runs live on ${RUNTIME_NAME[a.runtime] || a.runtime}, as ${a.run_as || 'you'}, in its own tab.`;
+  if (live && a.launch_url && a.frameable) {
+    $('#mRuntimeText').textContent = `Running live on ${RUNTIME_NAME[a.runtime] || a.runtime}, as ${a.run_as || 'you'}. `
+      + 'Blank or asking you to sign in? Your browser blocks that inside other sites.';
     $('#mRuntimeOpen').href = a.launch_url;
     $('#mRuntimeOpen').style.display = '';
-    frame.removeAttribute('src');
-    frame.srcdoc = '<body style="margin:0;display:grid;place-items:center;height:100vh;background:#0d0d0d;color:#8a8a8a;'
-      + 'font:14px ui-monospace,monospace;text-align:center">Google apps open in their own tab.<br>Use \u201cOpen in new tab \u2197\u201d above.</body>';
+    frame.src = a.launch_url;
+  } else if (live && a.launch_url) {
+    // Published without the Foundry's frame guard: Google won't show it here.
+    $('#mRuntimeText').textContent = `Runs on ${RUNTIME_NAME[a.runtime] || a.runtime}; it opens in its own tab.`;
+    $('#mRuntimeOpen').href = a.launch_url;
+    $('#mRuntimeOpen').style.display = '';
+    frame.src = 'about:blank';
   } else if (live) {
     $('#mRuntimeText').textContent = a.deploy_status === 'failed' ? 'Deploy failed.' : 'Awaiting deployment.';
     $('#mRuntimeOpen').style.display = 'none';
-    frame.srcdoc = '';
+    frame.src = 'about:blank';
   } else {
-    frame.removeAttribute('srcdoc');
     frame.src = '/raw/' + a.id;
   }
   $('#mTitle').value = a.title;
@@ -1105,12 +1116,18 @@ function projectCard(p, canPublish) {
   const card = document.createElement('div');
   card.className = 'card';
   const live = p.launchUrl && p.status !== 'not-deployed';
+  // Inline only when the deployed code allows framing; otherwise Google
+  // refuses and the frame shows an error, so open it in a tab instead.
+  const inline = live && p.status !== 'review' && p.embeddable === true;
   let top;
-  if (live && p.status !== 'review') {
+  if (inline) {
+    top = topOfCard({ runtime: 'apps-script', launch_url: p.launchUrl, title: p.name, id: p.id, frameable: true });
+  } else if (live && p.status !== 'review') {
     top = `<div class="launch-panel">
         <div class="glyph">${RUNTIME_GLYPH['apps-script']}</div>
         <a class="launch-btn" href="${esc(p.launchUrl)}" target="_blank" rel="noopener noreferrer">Launch ↗</a>
-        <div class="g-status">Opens in Google, in a new tab</div>
+        <div class="g-status">Opens in a new tab: its code doesn\u2019t allow showing it here.</div>
+        ${p.canEdit ? `<button class="btn" data-act="embed">Show it in the Foundry</button>` : ''}
       </div>`;
   } else {
     const msg = p.status === 'review' ? p.reason : (G_STATUS[p.status] || '');
@@ -1139,7 +1156,10 @@ function projectCard(p, canPublish) {
   card.querySelectorAll('[data-act], .launch-btn').forEach((el) => el.addEventListener('click', (e) => e.stopPropagation()));
   const deployBtn = card.querySelector('[data-act="deploy"]');
   if (deployBtn) deployBtn.onclick = (e) => { e.stopPropagation(); deployProject(p, canPublish, deployBtn, 'deploy'); };
-  if (live && p.status !== 'review') card.onclick = () => window.open(p.launchUrl, '_blank', 'noopener');
+  const embedBtn = card.querySelector('[data-act="embed"]');
+  if (embedBtn) embedBtn.onclick = (e) => { e.stopPropagation(); deployProject(p, canPublish, embedBtn, 'embed'); };
+  if (inline) card.onclick = () => openProject(p);
+  else if (live && p.status !== 'review') card.onclick = () => window.open(p.launchUrl, '_blank', 'noopener');
   return card;
 }
 
@@ -1150,6 +1170,15 @@ const PROJECT_ACTIONS = {
       + 'It will open to colgate.edu accounts only and run as whoever opens it, so each person '
       + 'only reaches the files and calendars Google already lets them reach. Any other web app '
       + 'settings in its manifest are replaced.',
+  },
+  embed: {
+    label: 'Show it in the Foundry',
+    confirm: (p) => `Let \u201c${p.name}\u201d show inside the Foundry?\n\n`
+      + 'Your doGet() is renamed to foundryOriginalDoGet_ and a small FoundryEmbed file wraps it '
+      + 'to allow framing, with a guard that hides the app on any site other than the Foundry. '
+      + 'Your other code is untouched.\n\n'
+      + 'This publishes the code currently in the editor as a new version, at the same URL. '
+      + 'If you have unfinished edits there, finish them first.',
   },
 };
 
@@ -1168,6 +1197,21 @@ async function deployProject(p, canPublish, btn, action) {
     toast(e.message, true);
     btn.disabled = false; btn.textContent = PROJECT_ACTIONS[action].label;
   }
+}
+
+/** The detail view for a discovered project: the live app, read-only metadata. */
+function openProject(p) {
+  openModal({
+    runtime: 'apps-script', launch_url: p.launchUrl, title: p.name, tags: [], notes: '', id: p.id,
+    frameable: p.embeddable === true && p.status !== 'review',
+    run_as: p.executeAs === 'USER_DEPLOYING' ? (p.owner.name || p.owner.email) : 'you',
+  });
+  $('#mSide').classList.add('discovered');
+  $('#mMeta').innerHTML =
+    `<b>${esc(p.name)}</b><br>`
+    + `${p.ownedByMe ? 'Yours' : 'Shared with you by ' + esc(p.owner.name || p.owner.email)}<br>`
+    + `Updated ${fmtDate(p.modifiedTime)} \u00b7 version ${esc(String(p.version || ''))}<br>`
+    + (p.canEdit ? `<a href="${esc(p.editUrl)}" target="_blank" rel="noopener noreferrer">Open in editor \u2197</a>` : '');
 }
 
 // --------------------------------------------------------------- google drive

@@ -742,8 +742,10 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('own ready app uses its newest versioned web app',
         by[PROJ.readyMine]?.status === 'ready' && by[PROJ.readyMine].launchUrl === SCRIPT_URL('d1')
         && by[PROJ.readyMine].version === 2, JSON.stringify(by[PROJ.readyMine]));
-      check('discovery no longer reads deployed code to check framing',
-        !googleCalls.some((c) => c.path.endsWith(`${PROJ.readyMine}/content`)));
+      check('deployed code that allows framing is embeddable', by[PROJ.readyMine]?.embeddable === true);
+      check('deployed code without it is not', by[PROJ.sharedReady]?.embeddable === false);
+      check('embedding is checked against the deployed version, not HEAD',
+        googleCalls.some((c) => c.path.endsWith(`${PROJ.readyMine}/content`) && c.search === '?versionNumber=2'));
       check('app shared with them is listed with its owner',
         by[PROJ.sharedReady]?.status === 'ready' && by[PROJ.sharedReady].ownedByMe === false
         && by[PROJ.sharedReady].owner.email === 'frank@colgate.edu');
@@ -785,9 +787,29 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         && manifest.timeZone === 'America/New_York', JSON.stringify(manifest));
     }
 
+    console.log('\ndiscovery: showing a hand-written app inline');
     {
+      const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.draft}/embed`, { method: 'POST' });
+      check('embed refuses a project with no web app yet', r.status === 400);
+    }
+    {
+      googleCalls.length = 0;
       const r = await asBrowser('erin@colgate.edu', `/google/projects/${PROJ.plain}/embed`, { method: 'POST' });
-      check('the old "show it inline" route is gone', r.status === 404);
+      const body = await r.json();
+      check('owner enables inline viewing', r.status === 200 && body.updated === true, JSON.stringify(body));
+      const put = googleCalls.find((c) => c.method === 'PUT' && c.path.endsWith('/content'));
+      const files = put ? JSON.parse(put.body).files : [];
+      const code = files.find((f) => f.name === 'Code')?.source || '';
+      const wrap = files.find((f) => f.name === 'FoundryEmbed')?.source || '';
+      check('their doGet is renamed, not rewritten',
+        /function foundryOriginalDoGet_\(/.test(code) && !/function doGet\(/.test(code), code);
+      check('a wrapper doGet sets ALLOWALL', /function doGet\(e\)/.test(wrap) && /ALLOWALL/.test(wrap));
+      check('and puts the frame guard first in the page, allowing only the Foundry',
+        /var FOUNDRY_FRAME_GUARD = "<style id=\\"foundry-frame-guard\\">/.test(wrap) && /out\.setContent\(/.test(wrap)
+        && wrap.includes(`[\\"https://localhost:${PORTS.mcp}\\"]`), wrap.slice(wrap.indexOf('ALLOW'), wrap.indexOf('ALLOW') + 80));
+      check('the existing deployment is updated, so the URL is unchanged',
+        googleCalls.some((c) => c.method === 'PUT' && c.path.endsWith('/deployments/d7'))
+        && !googleCalls.some((c) => c.method === 'POST' && c.path.endsWith('/deployments')));
     }
 
     console.log('\nstudio');
@@ -1005,16 +1027,35 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         manifest.webapp?.access === 'DOMAIN' && manifest.webapp.executeAs === 'USER_ACCESSING'
         && JSON.stringify(manifest.oauthScopes) === '["https://www.googleapis.com/auth/spreadsheets.readonly"]'
         && manifest.dependencies?.enabledAdvancedServices?.[0]?.serviceId === 'sheets', files.appsscript);
-      check('Code.gs reads each attached range live and does not allow framing',
+      check('Code.gs reads each attached range live and allows the gallery to frame it',
         /function getDataset\(name\)/.test(files.Code || '') && files.Code.includes(SHEET_ID) && files.Code.includes("'Shifts'!A:E")
-        && !/setXFrameOptionsMode/.test(files.Code) && /Ask erin@colgate\.edu to share it/.test(files.Code));
+        && /ALLOWALL/.test(files.Code) && /Ask erin@colgate\.edu to share it/.test(files.Code));
       check('the published page limits outside requests, ahead of the helper',
         /<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:[^"]*"><script id="foundry-runtime">/.test(files.index || ''), (files.index || '').slice(0, 300));
       check('the published page has the helper but no data snapshot',
         /id="foundry-runtime"/.test(files.index || '') && !/<script type="application\/json" id="foundry-data-/.test(files.index || '<script type="application/json" id="foundry-data-'));
+      check('the page hides itself unless the frame is the Foundry\'s: guard right after the doctype',
+        /^(<!doctype html>)?<style id="foundry-frame-guard">html\{visibility:hidden!important\}<\/style><script>/i.test(files.index || '')
+        && (files.index || '').includes(`var ALLOW = ["http://localhost:${PORTS.agentMcp}"]`), (files.index || '').slice(0, 200));
       const cards = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?owner=erin@colgate.edu&runtime=apps-script`,
         { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } })).json();
       const card = cards.find((c) => c.id === pub.gallery_id);
+      check('so the gallery may frame it', card?.frameable === true, JSON.stringify(card).slice(0, 200));
+      const shareIt = await fetch(`http://localhost:${PORTS.gallery}/share/${pub.gallery_id}`, { headers: { 'X-Forwarded-Email': 'erin@colgate.edu' }, redirect: 'manual' });
+      check('and its share page shows it', shareIt.status === 200);
+      // An app published some other way (no guard in its page).
+      const imp = await (await fetch(`http://localhost:${PORTS.gallery}/api/import`, {
+        method: 'POST', headers: { Authorization: `Bearer ${GALLERY_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ html: '<!doctype html><title>Plain</title><p>x</p>', title: 'Plain app', owner_email: 'erin@colgate.edu',
+          runtime: 'apps-script', launch_url: 'https://script.google.com/macros/s/plainAAAAAAAAAAAAAAAAAAAA/exec', deploy_status: 'deployed' }),
+      })).json();
+      const all = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?runtime=apps-script`,
+        { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } })).json();
+      const plain = all.find((c) => c.title === 'Plain app');
+      check('a Google app published without the guard is not frameable', imp && plain?.frameable === false, JSON.stringify(plain || imp).slice(0, 200));
+      const sharePlain = plain && await fetch(`http://localhost:${PORTS.gallery}/share/${plain.id}`, { headers: { 'X-Forwarded-Email': plain.owner_email }, redirect: 'manual' });
+      check('an app published without the guard is not framed: its share page goes to Google',
+        plain && sharePlain.status === 302 && sharePlain.headers.get('location') === plain.launch_url, JSON.stringify(plain || {}).slice(0, 200));
       check('the gallery card is the live app with its real scopes',
         card?.launch_url === pub.launch_url && card.external_id === `bound_${SHEET_ID}`
         && JSON.stringify(card.scopes) === '["https://www.googleapis.com/auth/spreadsheets.readonly"]', JSON.stringify(card));
