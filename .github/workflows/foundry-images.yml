@@ -2,7 +2,7 @@ name: Build and publish Foundry images
 
 # The Colgate App Foundry's three images, built from the `foundry` branch and
 # tagged with the commit SHA (immutable, never :latest alone) so the private
-# ColgateUniversity/foundry-deploy repo can pin an exact build. Runs entirely on
+# rcobb2/foundry-deploy repo can pin an exact build. Runs entirely on
 # GitHub-hosted runners: this repo is public, so it has NO self-hosted runner
 # and NO deploy secrets. Deploying is bumping the tag in foundry-deploy.
 #

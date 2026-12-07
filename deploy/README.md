@@ -28,7 +28,7 @@ the way every other app on podman02 is:
 | Images | this repo, `foundry` branch, `.github/workflows/foundry-images.yml` | `ghcr.io/rcobb2/foundry-{gallery,publisher,worker}:<sha>` |
 | Infra | `ansible-servers` `linux/apps/foundry.yml` | host Caddy site, the `foundry.colgate.edu` + `*.foundry.colgate.edu` cert (acme.sh, Certinext, EIP DNS-01), Podman networks, data dirs |
 | Deploy access | `ansible-servers` `linux/apps/foundry-ci-deploy-access.yml` | the `gh-deploy-foundry` user and its exact sudo rights |
-| What runs | private `ColgateUniversity/foundry-deploy` | quadlet units pinned to an image SHA, Podman secrets from BWS, this `Caddyfile` and `dex.yaml` fetched at that SHA |
+| What runs | private `rcobb2/foundry-deploy` (moves to ColgateUniversity once org fine-grained PATs are approved for its runner) | quadlet units pinned to an image SHA, Podman secrets from BWS, this `Caddyfile` and `dex.yaml` fetched at that SHA |
 | DNS | `terraform-hyperv` `environments/podman` | `foundry` and `*.foundry` CNAMEs to podman02, internal and external |
 
 The host Caddy terminates TLS and proxies everything to this `Caddyfile`, running as the
