@@ -1,0 +1,51 @@
+name: Build and publish Foundry images
+
+# The Colgate App Foundry's three images, built from the `foundry` branch and
+# tagged with the commit SHA (immutable, never :latest alone) so the private
+# rcobb2/foundry-deploy repo can pin an exact build. Runs entirely on
+# GitHub-hosted runners: this repo is public, so it has NO self-hosted runner
+# and NO deploy secrets. Deploying is bumping the tag in foundry-deploy.
+#
+# main (the plain OpenArtifact vault, build.yml) is unaffected.
+on:
+  push:
+    branches: [foundry]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - image: foundry-gallery
+            context: .
+          - image: foundry-publisher
+            context: publisher-mcp
+          - image: foundry-worker
+            context: foundry-worker
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.image }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          tags: |
+            ghcr.io/rcobb2/${{ matrix.image }}:${{ github.sha }}
+            ghcr.io/rcobb2/${{ matrix.image }}:latest

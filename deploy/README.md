@@ -18,6 +18,23 @@ generated apps onto Google Apps Script.
 Only Caddy publishes ports. The gallery has no host port at all and cannot be reached without a
 valid `@colgate.edu` session.
 
+## Production: foundry.colgate.edu on podman02
+
+Production does not use this Compose file. It runs the same containers as Podman quadlets, split
+the way every other app on podman02 is:
+
+| Piece | Lives in | Owns |
+|---|---|---|
+| Images | this repo, `foundry` branch, `.github/workflows/foundry-images.yml` | `ghcr.io/rcobb2/foundry-{gallery,publisher,worker}:<sha>` |
+| Infra | `ansible-servers` `linux/apps/foundry.yml` | host Caddy site, the `foundry.colgate.edu` + `*.foundry.colgate.edu` cert (acme.sh, Certinext, EIP DNS-01), Podman networks, data dirs |
+| Deploy access | `ansible-servers` `linux/apps/foundry-ci-deploy-access.yml` | the `gh-deploy-foundry` user and its exact sudo rights |
+| What runs | private `rcobb2/foundry-deploy` | quadlet units pinned to an image SHA, Podman secrets from BWS, this `Caddyfile` and `dex.yaml` fetched at that SHA |
+| DNS | `terraform-hyperv` `environments/podman` | `foundry` and `*.foundry` CNAMEs to podman02, internal and external |
+
+The host Caddy terminates TLS and proxies everything to this `Caddyfile`, running as the
+`foundry-edge` container on `127.0.0.1:8480` with `CADDY_TRUSTED_PROXIES=private_ranges`. Sections
+2 and 3 below describe the Compose path; on podman02 the playbooks replace them.
+
 ---
 
 ## 1. Register the Google client

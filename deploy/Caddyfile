@@ -7,6 +7,14 @@
 	# "email <ACME_EMAIL>", or nothing when ACME_EMAIL is unset. A bare
 	# `email` with no address is a parse error, so Compose builds the line.
 	{$CADDY_GLOBAL_OPTIONS}
+
+	# Behind another TLS proxy (podman02's host Caddy), keep the X-Forwarded-*
+	# it sets, or oauth2-proxy sees http:// and builds the wrong redirects.
+	# Set to "private_ranges" there. The default trusts only loopback, which
+	# is nobody when this Caddy terminates TLS itself.
+	servers {
+		trusted_proxies static {$CADDY_TRUSTED_PROXIES:127.0.0.1/32}
+	}
 }
 
 # FOUNDRY_SITES is the main host, plus *.<host> for short names when the
