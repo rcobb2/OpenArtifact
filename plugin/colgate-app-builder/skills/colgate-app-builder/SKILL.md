@@ -11,6 +11,24 @@ user's own identity, with every permission they request written down.
 The gallery at <https://foundry.colgate.edu> is the campus index of what has been built. The
 `colgate-foundry` MCP connector deploys and registers apps there.
 
+## 0. Check what already exists
+
+Before building anything, call `list_my_foundry_apps` with `include_shared: true`. It returns
+the apps this user can see in the Foundry, and nothing else: their own (`mine: true`) and the ones
+others have shared with them through Google. Each has a Foundry `address`
+(`https://<name>.foundry.colgate.edu`), and HTML apps have a `studio_url`.
+
+- **They already have one that fits.** Say so, with its address, and ask whether to revise it.
+  If they do, build the new version here and publish with `replaces: "<id>"`, so the gallery
+  keeps one card for it. Their own `studio_url` opens it in the Foundry Studio instead, if they
+  would rather change it there.
+- **Someone shared one that fits.** Point them at its address first; it may already do the job.
+  To adapt it, give them its `studio_url`. That makes them their own copy in the Studio, and the
+  original stays as it is. Don't rebuild someone else's app from scratch here unless they ask.
+- **Nothing fits.** Build it (below). Don't list the user's other apps back to them unless asked.
+
+Only mention apps from this list. Never guess at, or describe, apps the tool didn't return.
+
 ## 1. Pick the runtime first
 
 Before writing code, decide where the app will run. This is the single decision that shapes
@@ -145,8 +163,9 @@ publish_to_colgate_foundry({
 - `files` keys are the deployed filenames.
 - The tool returns a `launch_url` for Apps Script deployments and a gallery link for all of them.
 
-To revise an app you already published in this conversation, call `list_my_foundry_apps` to find
-its id and pass `replaces: "<id>"` — otherwise the gallery accumulates duplicates.
+To revise one of the user's apps (from step 0, or one published earlier in this conversation),
+call `list_my_foundry_apps` to find its id and pass `replaces: "<id>"`. Otherwise the gallery
+accumulates duplicates. `replaces` only accepts the user's own apps.
 
 **First time publishing to Apps Script?** The user must turn on *Google Apps Script API* at
 <https://script.google.com/home/usersettings> once, and link their Google account at
@@ -161,6 +180,10 @@ One short paragraph: what it does, where it runs, what it can touch, and the lau
 > colgate.edu. It reads and writes the roster Sheet and can create files in your Drive.
 > Launch: `https://script.google.com/a/macros/colgate.edu/s/…/exec` ·
 > Gallery: `https://foundry.colgate.edu`
+
+When sharing a link, use the Foundry address the tool returned (`gallery_url`, or an app's
+`address`) rather than a raw `script.google.com` URL. Revising with `replaces` keeps the app's
+`<name>.foundry.colgate.edu` address.
 
 If deployment failed, say so in that same paragraph. Never describe an app as deployed unless
 the tool reported `deployed`.

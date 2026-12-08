@@ -57,6 +57,16 @@ async function get(token, url) {
   return body;
 }
 
+/**
+ * An Apps Script project's files as { 'index.html': …, 'Code.gs': … }, read
+ * as the person (script.projects.readonly), so Google decides who may.
+ */
+async function readScript(token, scriptId) {
+  const { files = [] } = await get(token, `${SCRIPT_API}/projects/${encodeURIComponent(scriptId)}/content`);
+  const ext = { HTML: 'html', SERVER_JS: 'gs', JSON: 'json' };
+  return Object.fromEntries(files.filter((f) => ext[f.type]).map((f) => [`${f.name}.${ext[f.type]}`, f.source || '']));
+}
+
 /** Standalone Apps Script projects the user owns or that are shared with them. */
 async function listScriptFiles(token) {
   const files = [];
@@ -508,7 +518,7 @@ async function canSee(token, ids) {
 }
 
 module.exports = {
-  saveHtmlToDrive, canSee,
+  saveHtmlToDrive, canSee, readScript,
   discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, fileId,
   classify, pickWebApp, GoogleError, SCRIPT_API,
 };

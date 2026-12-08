@@ -28,7 +28,7 @@ const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject, enableEmbedding } = require('./deploy.js');
 const {
-  discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, GoogleError,
+  discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, readScript, GoogleError,
 } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
@@ -181,6 +181,28 @@ async function galleryListMine(ownerEmail) {
   return resp.json();
 }
 
+/** Cards this person can see in the gallery: their own and those shared with them. */
+async function galleryListVisible(email) {
+  const resp = await fetch(`${GALLERY}/api/artifacts?as=${encodeURIComponent(email)}`, {
+    headers: { Authorization: `Bearer ${INTERNAL_API_TOKEN}` },
+  });
+  if (!resp.ok) throw new Error(`Gallery list failed: HTTP ${resp.status}`);
+  return resp.json();
+}
+
+/** A card and its source, only if this person can see it; else null. */
+async function galleryCard(id, email) {
+  if (!/^[a-f0-9]{10}$/.test(String(id))) return null;
+  const opts = { headers: { Authorization: `Bearer ${INTERNAL_API_TOKEN}` } };
+  const as = `as=${encodeURIComponent(email)}`;
+  const meta = await fetch(`${GALLERY}/api/artifacts/${id}?${as}`, opts);
+  if (meta.status === 404) return null;
+  if (!meta.ok) throw new Error(`Gallery read failed: HTTP ${meta.status}`);
+  const raw = await fetch(`${GALLERY}/raw/${id}?download=1&${as}`, opts);
+  if (!raw.ok) throw new Error(`Gallery read failed: HTTP ${raw.status}`);
+  return { artifact: await meta.json(), source: await raw.text() };
+}
+
 async function galleryDelete(id) {
   await fetch(`${GALLERY}/api/artifacts/${id}`, {
     method: 'DELETE',
@@ -224,9 +246,16 @@ const TOOLS = [
     name: 'list_my_foundry_apps',
     description:
       "List the apps the signed-in user has published to the Colgate App Foundry, with their "
-      + 'gallery ids, runtimes, deploy status and launch URLs. Use this to find the id to pass '
-      + 'as `replaces` when revising an app.',
-    inputSchema: { type: 'object', properties: {} },
+      + 'gallery ids, runtimes, deploy status, Foundry addresses and launch URLs. Use this to find '
+      + 'the id to pass as `replaces` when revising an app. With include_shared, also lists apps '
+      + "others shared with the user (Google sharing decides), so you can point them at one that "
+      + 'already does the job, or at its studio_url to customize a copy.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        include_shared: { type: 'boolean', description: 'Also list apps shared with the user. Default false.' },
+      },
+    },
   },
 ];
 
@@ -250,16 +279,21 @@ function needsGoogleLink(email) {
 
 async function callTool(name, args, user) {
   if (name === 'list_my_foundry_apps') {
-    const apps = await galleryListMine(user.email);
+    const shared = args?.include_shared === true;
+    const apps = shared ? await galleryListVisible(user.email) : await galleryListMine(user.email);
     if (!apps.length) {
-      return { content: [{ type: 'text', text: 'No apps published to the Foundry yet.' }] };
+      return { content: [{ type: 'text', text: shared ? 'No Foundry apps are visible to this user yet.' : 'No apps published to the Foundry yet.' }] };
     }
     const rows = apps.map((a) => ({
       id: a.id,
       title: a.title,
+      ...(shared ? { owner: a.owner_email || null, mine: a.owner_email === user.email } : {}),
       runtime: a.runtime,
       deploy_status: a.deploy_status,
+      address: a.slug ? `${PUBLIC_SCHEME}://${a.slug}.${FOUNDRY_HOST}` : `${PUBLIC_BASE}/share/${a.id}`,
       launch_url: a.launch_url || null,
+      // Opens the user's own Studio build, or makes them a copy of someone else's.
+      ...(a.kind === 'tsx' ? {} : { studio_url: `${PUBLIC_BASE}/studio#from=card:${a.id}` }),
       updated_at: a.updated_at,
     }));
     return { content: [{ type: 'text', text: JSON.stringify(rows, null, 2) }] };
@@ -315,6 +349,8 @@ async function callTool(name, args, user) {
   const card = await galleryPublish({
     ownerEmail: user.email, title, description, runtime,
     scopes, launchUrl, bundle, externalId, deployStatus,
+    // A revision keeps the short address people already have.
+    slug: previous?.slug || null,
     // Apps Script: the project's own sharing. Anything else has no Google
     // file yet, so only its owner sees it.
     aclFile: runtime === 'apps-script' ? externalId : '',
@@ -325,7 +361,7 @@ async function callTool(name, args, user) {
       type: 'text',
       text: JSON.stringify({
         gallery_id: card.id,
-        gallery_url: `${PUBLIC_BASE}/share/${card.id}`,
+        gallery_url: card.slug ? `${PUBLIC_SCHEME}://${card.slug}.${FOUNDRY_HOST}` : `${PUBLIC_BASE}/share/${card.id}`,
         runtime,
         deploy_status: deployStatus,
         launch_url: launchUrl || null,
@@ -613,6 +649,9 @@ function studioGoogle() {
     async readSheet(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheet(t, ref, range) : null; },
     async readSlides(email, ref) { const t = await token(email, DOCS_SCOPES); return t ? readSlides(t, ref) : null; },
     async readSheetData(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheetData(t, ref, range) : null; },
+    // Both tiers include script.projects(.readonly); discovery needs a link either way.
+    async readScript(email, scriptId) { const t = await token(email, CAN_DISCOVER); return t ? readScript(t, scriptId) : null; },
+    linkUrl: (email, ret) => `/link/google?tier=${linkTier(email)}${ret ? `&return=${encodeURIComponent(ret)}` : ''}`,
   };
 }
 
@@ -652,6 +691,7 @@ const handleStudio = createStudio({
   gallery: {
     publish: (card) => galleryPublish({ ...card, folder: 'Foundry/Studio' }),
     remove: galleryDelete,
+    card: galleryCard,
     /** null when free (or held by `except`), else the reason. */
     async slugProblem(slug, except) {
       const resp = await fetch(`${GALLERY}/api/slug/${encodeURIComponent(slug)}${except ? `?except=${except}` : ''}`, {

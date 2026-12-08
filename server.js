@@ -551,6 +551,16 @@ function slugProblem(slug, except = null) {
   return null;
 }
 
+/** A free short name from the card's title: "budget-tracker", else "budget-tracker-2", … */
+function freeSlugFor(a) {
+  const base = slugify(a.title).slice(0, 34).replace(/-+$/, '') || 'app';
+  for (let i = 1; i < 50; i++) {
+    const slug = i === 1 ? base : `${base}-${i}`;
+    if (!slugProblem(slug, a.id)) return slug;
+  }
+  return `app-${a.id}`;
+}
+
 function normalizeSlug(value, except = null) {
   const slug = String(value ?? '').trim().toLowerCase();
   if (!slug) return null;
@@ -952,6 +962,15 @@ async function assertCanView(user, a) {
   if (!(await visibleTo(user, [a])).length) throw httpError(404, 'Artifact not found');
 }
 
+/**
+ * publisher-mcp reading on someone's behalf (?as=<email>): what that person
+ * may see, not everything the service may. Anyone else is themselves.
+ */
+function viewerFor(user, url) {
+  const as = user.isService ? String(url.searchParams.get('as') || '').trim().toLowerCase() : '';
+  return as ? { email: as, name: as, isAdmin: ADMINS.has(as), isService: false, anonymous: false } : user;
+}
+
 // --------------------------------------------------------------- short names
 function signSlug(payload) {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -1077,6 +1096,7 @@ async function handle(req, res, ctx) {
       multi_user: TRUST_PROXY_AUTH,
       runtimes: [...RUNTIMES],
       app_origin: appOriginTemplate(),
+      public_origin: PUBLIC_ORIGIN || null,
       google: TRUST_PROXY_AUTH ? GOOGLE_BROWSER : null,
       network_pending: user.isAdmin
         ? db.prepare("SELECT COUNT(*) AS n FROM network_hosts WHERE status = 'pending'").get().n : 0,
@@ -1179,7 +1199,7 @@ async function handle(req, res, ctx) {
   if (method === 'GET' && p === '/api/artifacts') {
     ctx.route = '/api/artifacts';
     const ownerParam = url.searchParams.get('owner');
-    return send(res, 200, await visibleTo(user, listArtifacts({
+    return send(res, 200, await visibleTo(viewerFor(user, url), listArtifacts({
       q: url.searchParams.get('q'),
       tag: url.searchParams.get('tag'),
       folder: url.searchParams.get('folder'),
@@ -1315,13 +1335,28 @@ async function handle(req, res, ctx) {
     return send(res, 201, { imported, errors });
   }
 
+  // Give a card its <name>.<FOUNDRY_APEX> address, from its title, if it has
+  // none yet: sharing always hands out a Foundry address.
+  if ((m = p.match(/^\/api\/artifacts\/([a-f0-9]{10})\/short-name$/)) && method === 'POST') {
+    ctx.route = '/api/artifacts/:id/short-name';
+    const a = getArtifact(m[1]);
+    if (!a) throw httpError(404, 'Artifact not found');
+    assertCanModify(user, a);
+    if (!appOriginTemplate()) throw httpError(400, 'Short names need FOUNDRY_APEX and PUBLIC_ORIGIN');
+    if (!a.slug) {
+      db.prepare('UPDATE artifacts SET slug=?, updated_at=? WHERE id=?').run(freeSlugFor(a), new Date().toISOString(), a.id);
+    }
+    const slug = getArtifact(a.id).slug;
+    return send(res, 200, { slug, url: appOrigin(slug) });
+  }
+
   // Per-artifact routes
   if ((m = p.match(/^\/api\/artifacts\/([a-f0-9]{10})$/))) {
     ctx.route = '/api/artifacts/:id';
     const a = getArtifact(m[1]);
     if (!a) throw httpError(404, 'Artifact not found');
 
-    if (method === 'GET') { await assertCanView(user, a); return send(res, 200, a); }
+    if (method === 'GET') { await assertCanView(viewerFor(user, url), a); return send(res, 200, a); }
 
     if (method === 'PATCH' || method === 'PUT') {
       assertCanModify(user, a);
@@ -1359,7 +1394,7 @@ async function handle(req, res, ctx) {
     ctx.route = '/raw/:id';
     const a = getArtifact(m[1]);
     if (!a) throw httpError(404, 'Artifact not found');
-    await assertCanView(user, a);
+    await assertCanView(viewerFor(user, url), a);
     const file = artifactDiskPath(a);
     if (!fs.existsSync(file)) throw httpError(410, 'Artifact file missing on disk');
     const headers = {

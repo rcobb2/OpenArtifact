@@ -140,6 +140,7 @@ let driveSeq = 0;
 const tokenEmail = (req) => (String(req.headers.authorization || '').match(/^Bearer at-rt-(.+)$/) || [])[1] || '';
 const DOC_ID = 'docAAAAAAAAAAAAAAAAAAAAAA';
 const SHEET_ID = 'sheetAAAAAAAAAAAAAAAAAAAA';
+const PAGE_PROJECT = 'pageProjAAAAAAAAAAAAAAAA';
 const SLIDES_ID = 'slidesAAAAAAAAAAAAAAAAAAA';
 const FOLDER_ID = 'folderSharedAAAAAAAAAAAAA';
 const PDF_ID = 'pdfAAAAAAAAAAAAAAAAAAAAAAA';
@@ -297,6 +298,16 @@ function startFakeGoogle() {
       if (rest === '/deployments' && req.method === 'GET') {
         if (!DEPLOYMENTS[id]) return send(403, { error: { message: 'The caller does not have permission' } });
         return send(200, { deployments: DEPLOYMENTS[id] });
+      }
+      if (rest === '/content' && req.method === 'GET' && id === PAGE_PROJECT) {
+        return send(200, { files: [
+          { name: 'appsscript', type: 'JSON', source: '{"timeZone":"America/New_York"}' },
+          { name: 'Code', type: 'SERVER_JS', source: 'function doGet() { return HtmlService.createHtmlOutputFromFile("index"); }\nfunction listRooms() { return []; }' },
+          { name: 'index', type: 'HTML', source: '<!doctype html><title>Rooms</title><h1>Room finder</h1><script>google.script.run.listRooms();</script>' },
+        ] });
+      }
+      if (rest === '/content' && req.method === 'GET' && id === 'forbiddenProjAAAAAAAAAAAA') {
+        return send(403, { error: { message: 'The caller does not have permission' } });
       }
       if (rest === '/content' && req.method === 'GET') {
         return send(200, { files: [
@@ -689,9 +700,15 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('includes runtime and deploy status',
         rows.every((x) => x.runtime && x.deploy_status), textOf(r));
 
+      check('each has a Foundry address and a Studio link',
+        rows.every((x) => /^https?:\/\/localhost:\d+\/share\/[a-f0-9]{10}$/.test(x.address) && x.studio_url.endsWith(`/studio#from=card:${x.id}`)), textOf(r));
+
       const bob = mintToken({ email: 'bob@colgate.edu', sub: 'u2' });
       const rb = await toolCall(bob, 'list_my_foundry_apps', {});
       check('bob sees none of alice\'s apps', /No apps published/.test(textOf(rb)), textOf(rb));
+      const shared = JSON.parse(textOf(await toolCall(bob, 'list_my_foundry_apps', { include_shared: true })) || '[]');
+      check('include_shared lists what bob may see, not alice\'s unshared card',
+        Array.isArray(shared) && !shared.some((x) => x.owner === 'alice@colgate.edu') && shared.every((x) => x.mine === false), JSON.stringify(shared).slice(0, 300));
     }
 
     console.log('\nrevision via `replaces`');
@@ -1068,6 +1085,10 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const cards2 = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts?owner=erin@colgate.edu&runtime=apps-script`,
         { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } })).json();
       check('and still leaves one gallery card for the build', cards2.filter((c) => c.external_id === `bound_${SHEET_ID}`).length === 1);
+      const byScript = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { script: pub.script_id } }) })).json();
+      check('"Open in Studio" on your own Google app opens its build', byScript.id === id && byScript.existing === true, JSON.stringify(byScript));
+      const byCard = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { card: again.gallery_id } }) })).json();
+      check('and so does its gallery card', byCard.id === id && byCard.existing === true, JSON.stringify(byCard));
       const snap = await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/save`, { method: 'POST', body: '{"confirm_data":true}' });
       check('a live app can\'t be overwritten by a snapshot save', snap.status === 409);
 
@@ -1190,6 +1211,75 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const ns = await noStore.json();
       check('without Drive permission, saving explains and links to the consent, returning to the build',
         noStore.status === 403 && ns.link_url === `/link/google?tier=creator&return=${encodeURIComponent(`/studio#${olgaId}`)}`, JSON.stringify(ns));
+
+      // Open in Studio / Customize, from the gallery.
+      const open = (email, from) => asJson(email, '/studio/api/projects', { from });
+      const own = await (await open('gina@colgate.edu', { card: again.gallery_id })).json();
+      check('"Open in Studio" on your own card opens the build behind it', own.id === studioId && own.existing === true, JSON.stringify(own));
+      const cr = await open('hank@colgate.edu', { card: again.gallery_id });
+      const copy = await cr.json();
+      check('"Customize" on a card shared with you makes you a new build', cr.status === 201 && copy.id !== studioId && !copy.existing
+        && /\(copy\)$/.test(copy.title), JSON.stringify(copy));
+      const cb = await (await asBrowser('hank@colgate.edu', `/studio/api/projects/${copy.id}`)).json();
+      const v1 = cb.versions?.[0]?.html || '';
+      check('the copy starts from the card as it is, with the Foundry\'s additions once, not twice',
+        cb.versions?.length === 1 && /Hello Studio/.test(v1) && v1.split('id="foundry-runtime"').length === 2, v1.slice(0, 300));
+      check('and says whose it was', /gina@colgate\.edu/.test(cb.messages?.[1]?.content || ''), JSON.stringify(cb.messages));
+      check('the original build is not theirs to open', (await asBrowser('hank@colgate.edu', `/studio/api/projects/${studioId}`)).status === 404);
+      const zr = await open('zed@colgate.edu', { card: again.gallery_id });
+      check('a card that isn\'t shared with you can\'t be customized', zr.status === 404 && !/Hello/.test(await zr.text()));
+      check('nor can a made-up card id', (await open('hank@colgate.edu', { card: '../x' })).status === 404);
+
+      // The gallery answers the Studio for a named viewer, never more than they may see.
+      const svc = (p) => fetch(`http://localhost:${PORTS.gallery}${p}`, { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } });
+      check('as=<viewer> limits the service to what that viewer sees',
+        (await (await svc(`/api/artifacts?as=hank@colgate.edu`)).json()).some((a) => a.id === again.gallery_id)
+        && !(await (await svc(`/api/artifacts?as=zed@colgate.edu`)).json()).some((a) => a.id === again.gallery_id)
+        && (await svc(`/raw/${again.gallery_id}?download=1&as=zed@colgate.edu`)).status === 404);
+      const forgedAs = await galleryAs('zed@colgate.edu', `/raw/${again.gallery_id}?as=hank@colgate.edu`);
+      check('a browser can\'t borrow someone else\'s view with as=', forgedAs.status === 404);
+      const hankMcp = mintToken({ email: 'hank@colgate.edu', sub: 'u-hank' });
+      const hs = JSON.parse(textOf(await toolCall(hankMcp, 'list_my_foundry_apps', { include_shared: true })) || '[]');
+      check('the skill\'s tool lists apps shared with the user, marked as theirs or not',
+        hs.some((x) => x.id === again.gallery_id && x.mine === false && x.owner === 'gina@colgate.edu'), JSON.stringify(hs).slice(0, 300));
+
+      // A Google app found in your account: its page becomes a Studio build.
+      const sr = await open('hank@colgate.edu', { script: PAGE_PROJECT, name: 'Room finder' });
+      const fromScript = await sr.json();
+      check('"Open in Studio" on an Apps Script project starts a build from its page', sr.status === 201 && fromScript.title === 'Room finder', JSON.stringify(fromScript));
+      const sb = await (await asBrowser('hank@colgate.edu', `/studio/api/projects/${fromScript.id}`)).json();
+      check('with the page as version 1', /<h1>Room finder<\/h1>/.test(sb.versions?.[0]?.html || ''));
+      await studioTurn('hank@colgate.edu', fromScript.id, 'make it nicer');
+      const told = JSON.stringify(modelRequests.at(-1).messages.at(-1).content);
+      check('the model is told about the server code it left behind, once', /copied from an Apps Script project/.test(told) && /listRooms/.test(told));
+      await studioTurn('hank@colgate.edu', fromScript.id, 'and bigger');
+      check('(only once)', !/copied from an Apps Script project/.test(JSON.stringify(modelRequests.at(-1).messages.at(-1).content)));
+      const denied = await open('hank@colgate.edu', { script: 'forbiddenProjAAAAAAAAAAAA' });
+      check('a project Google won\'t show you is refused', denied.status === 404);
+      const unlinked = await (await open('zed@colgate.edu', { script: PAGE_PROJECT })).json();
+      check('without Google connected, it asks you to connect and comes back',
+        unlinked.link_url === `/link/google?tier=viewer&return=${encodeURIComponent('/studio#from=script%3A' + PAGE_PROJECT)}`, JSON.stringify(unlinked));
+
+      // Sharing hands out a Foundry address: a card without one gets one from its title.
+      const imp = await (await fetch(`http://localhost:${PORTS.gallery}/api/import`, {
+        method: 'POST', headers: { Authorization: `Bearer ${GALLERY_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ html: '<p>t</p>', title: 'Gina\u2019s Tracker!', owner_email: 'gina@colgate.edu' }),
+      })).json();
+      const cid = imp.imported[0].id;
+      const named = (email) => fetch(`http://localhost:${PORTS.gallery}/api/artifacts/${cid}/short-name`, { method: 'POST', headers: { 'X-Forwarded-Email': email } });
+      check('someone else can\'t name your card', (await named('hank@colgate.edu')).status === 403);
+      const sn = await (await named('gina@colgate.edu')).json();
+      check('Copy link gives a card a short name from its title', sn.slug === 'gina-s-tracker' && sn.url === `http://gina-s-tracker.localhost:${PORTS.gallery}`, JSON.stringify(sn));
+      check('and keeps it after that', (await (await named('gina@colgate.edu')).json()).slug === 'gina-s-tracker');
+      await fetch(`http://localhost:${PORTS.gallery}/api/import`, {
+        method: 'POST', headers: { Authorization: `Bearer ${GALLERY_TOKEN}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ html: '<p>t</p>', title: 'Gina\u2019s Tracker', owner_email: 'gina@colgate.edu' }),
+      }).then((r) => r.json()).then(async (j) => {
+        const r2 = await (await fetch(`http://localhost:${PORTS.gallery}/api/artifacts/${j.imported[0].id}/short-name`, { method: 'POST', headers: { 'X-Forwarded-Email': 'gina@colgate.edu' } })).json();
+        check('a taken name gets a number', r2.slug === 'gina-s-tracker-2', JSON.stringify(r2));
+      });
+      const me = await (await galleryAs('gina@colgate.edu', '/api/me')).json();
+      check('the gallery tells the page its public address', me.public_origin === `http://localhost:${PORTS.gallery}`, JSON.stringify(me));
     }
 
     console.log('\nstudio: pasted pictures');

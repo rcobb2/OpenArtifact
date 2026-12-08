@@ -1214,8 +1214,34 @@ for (const which of ['start', 'turn']) {
 // ---------------------------------------------------------------- router
 function route() {
   const id = location.hash.slice(1);
-  if (/^[a-f0-9]{16}$/.test(id)) openProject(id);
-  else showHome();
+  if (/^[a-f0-9]{16}$/.test(id)) return openProject(id);
+  // From the gallery: #new=<prompt> starts a build; #from=card:<id> or
+  // #from=script:<id>&name=… opens an app's build, or a copy of it.
+  const q = new URLSearchParams(id);
+  if (q.has('new') || q.has('from')) return startFromHash(q);
+  showHome();
+}
+
+async function startFromHash(q) {
+  // Replace the hash first, so reload or Back never starts it twice.
+  history.replaceState(null, '', location.pathname + location.search);
+  const prompt = (q.get('new') || '').trim();
+  const [kind, ref] = (q.get('from') || '').split(':');
+  const body = prompt ? { prompt }
+    : kind === 'card' ? { from: { card: ref } }
+    : kind === 'script' ? { from: { script: ref, name: q.get('name') || '' } }
+    : null;
+  if (!body) return showHome();
+  try {
+    const p = await post('/studio/api/projects', body);
+    if (prompt) PENDING[p.id] = { prompt, attachments: [] };
+    history.replaceState(null, '', '#' + p.id);
+    openProject(p.id);
+  } catch (err) {
+    if (err.data?.link_url) { location.href = err.data.link_url; return; }
+    toast(esc(err.message), true);
+    showHome();
+  }
 }
 addEventListener('hashchange', route);
 route();

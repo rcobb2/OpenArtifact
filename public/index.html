@@ -48,6 +48,7 @@
   }
   .btn:hover { border-color: var(--accent); color: var(--accent); }
   a.btn { text-decoration: none; display: inline-flex; align-items: center; font-size: 13px; }
+  .btn[hidden] { display: none; }
   .btn.primary { background: transparent; border-color: var(--accent); color: var(--accent); }
   .btn.primary:hover { background: rgba(250,178,131,.1); }
   .btn.danger { color: var(--danger); }
@@ -109,6 +110,17 @@
   }
   #pasteBox:focus { border-color: var(--accent); max-height: 160px; min-height: 110px; border-style: solid; }
   #pasteBox::placeholder { color: var(--muted); }
+  /* Foundry: the Studio prompt takes the paste box's place */
+  #buildForm { flex: 2; min-width: 260px; display: flex; }
+  #buildForm[hidden] { display: none; }
+  #buildPrompt {
+    flex: 1; min-width: 0; min-height: 44px; max-height: 44px; resize: none;
+    background: var(--panel); border: 1px solid var(--border); border-right: 0;
+    border-radius: var(--radius) 0 0 var(--radius); padding: 11px 13px; outline: none; transition: .15s;
+  }
+  #buildPrompt:focus { border-color: var(--accent); max-height: 160px; min-height: 88px; }
+  #buildPrompt::placeholder { color: var(--muted); }
+  #buildForm .btn { border-radius: 0 var(--radius) var(--radius) 0; }
   .url-group { flex: 1; min-width: 240px; display: flex; }
   #urlInput {
     flex: 1; background: var(--panel); border: 1px solid var(--border);
@@ -375,12 +387,16 @@
     <h2 id="viewTitle"></h2>
     <div class="import-strip">
       <textarea id="pasteBox" placeholder="✂ Paste raw HTML here (or anywhere on the page) — imports into the current folder"></textarea>
+      <form id="buildForm" hidden>
+        <textarea id="buildPrompt" rows="1" placeholder="✦ Describe an app to build, e.g. a dashboard for my team's ticket sheet"></textarea>
+        <button class="btn primary" id="buildGo">Build ✦</button>
+      </form>
       <div class="url-group">
         <input id="urlInput" type="url" placeholder="https://… import from URL">
         <button class="btn primary" id="urlBtn">Import</button>
       </div>
     </div>
-    <p class="hint">Drag &amp; drop <kbd>.html</kbd> / <kbd>.tsx</kbd> files anywhere, paste HTML or React/TSX with <kbd>Ctrl/⌘ V</kbd>, or import from a URL — new artifacts land in the folder you're viewing. Drag a card onto a folder to move it.</p>
+    <p class="hint" id="importHint">Drag &amp; drop <kbd>.html</kbd> / <kbd>.tsx</kbd> files anywhere, paste HTML or React/TSX with <kbd>Ctrl/⌘ V</kbd>, or import from a URL — new artifacts land in the folder you're viewing. Drag a card onto a folder to move it.</p>
 
     <div id="tagBar"></div>
     <div id="grid"></div>
@@ -426,7 +442,7 @@
       <div class="meta" id="mMeta"></div>
       <div class="spacer"></div>
       <div class="row">
-        <button class="btn primary edit-only" id="mSave">Save</button>
+        <a class="btn primary" id="mStudio" hidden>✦ Customize</a>
         <button class="btn" id="mFullscreen">⛶ Full screen</button>
         <button class="btn edit-only" id="mDownload">⬇ Download</button>
         <button class="btn edit-only" id="mShare">⎗ Copy link</button>
@@ -645,6 +661,16 @@ $('#pasteBox').addEventListener('input', (e) => {
     e.target.value = '';
     importHtml(v, { source: 'paste' }).then(refresh).catch((err) => toast(err.message, true));
   }
+});
+
+// Foundry: a prompt here starts a build in the Studio.
+$('#buildForm').onsubmit = (e) => {
+  e.preventDefault();
+  const prompt = $('#buildPrompt').value.trim();
+  if (prompt) location.href = '/studio#new=' + encodeURIComponent(prompt);
+};
+$('#buildPrompt').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#buildForm').requestSubmit(); }
 });
 
 $('#uploadBtn').onclick = () => $('#filePicker').click();
@@ -936,6 +962,15 @@ function openModal(a) {
     gs.dataset.file = a.acl_file;
     preloadGoogleShare(); // so the click can open Google's popup directly
   }
+  // Your own app opens in the Studio; someone else's becomes your copy there.
+  const st = $('#mStudio');
+  st.hidden = !(state.me.multi_user && a.created_at && a.kind !== 'tsx');
+  if (!st.hidden) {
+    const mine = a.owner_email === state.me.email;
+    st.textContent = mine ? '✦ Open in Studio' : '✦ Customize';
+    st.title = mine ? 'Change this app in the Studio' : 'Make your own copy in the Studio to change as you like';
+    st.href = '/studio#from=card:' + a.id;
+  }
   const frame = $('#modalFrame');
   const live = isLiveApp(a);
   // sandbox only takes effect on the next navigation, so set it before src.
@@ -971,6 +1006,8 @@ function openModal(a) {
   $('#modal').classList.add('on');
 }
 function closeModal() {
+  if (!$('#modal').classList.contains('on')) return;
+  saveDetails();
   $('#modal').classList.remove('on'); $('#modalFrame').src = 'about:blank'; state.current = null;
   $('#mSide').classList.remove('discovered');
 }
@@ -978,28 +1015,47 @@ $('#mClose').onclick = closeModal;
 $('#modal').addEventListener('click', (e) => { if (e.target === $('#modal')) closeModal(); });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
-$('#mSave').onclick = async () => {
-  const a = state.current; if (!a) return;
+// Details save as you change them; there is no Save button.
+async function saveDetails() {
+  const a = state.current; if (!a || !a.created_at) return;
+  const body = { title: $('#mTitle').value, tags: $('#mTags').value, notes: $('#mNotes').value, folder_id: $('#mFolder').value || null };
+  if (body.title === a.title && body.tags === a.tags.join(', ') && body.notes === a.notes && body.folder_id === (a.folder_id || null)) return;
   try {
-    await api('/api/artifacts/' + a.id, jsonReq('PATCH', {
-      title: $('#mTitle').value, tags: $('#mTags').value, notes: $('#mNotes').value,
-      folder_id: $('#mFolder').value || null,
-    }));
-    toast('Saved'); closeModal(); refresh();
+    Object.assign(a, await api('/api/artifacts/' + a.id, jsonReq('PATCH', body)));
+    toast('Saved'); refresh();
   } catch (e) { toast(e.message, true); }
-};
+}
+for (const id of ['#mTitle', '#mTags', '#mNotes', '#mFolder']) $(id).addEventListener('change', saveDetails);
 $('#mFullscreen').onclick = () => {
   const url = state.current && viewUrl(state.current);
   if (url) open(url, '_blank', 'noopener');
 };
 $('#mDownload').onclick = () => { if (state.current) location.href = '/raw/' + state.current.id + '?download=1'; };
+/**
+ * The address to share: the card's <name>.foundry… address, giving your own
+ * card one from its title if it has none yet; otherwise its page on the
+ * Foundry's main host (not whatever host this page was opened on).
+ */
+async function shareUrl(a) {
+  const origin = state.me.app_origin;
+  if (origin && !a.slug && state.me.multi_user && a.owner_email === state.me.email) {
+    try { a.slug = (await api('/api/artifacts/' + a.id + '/short-name', { method: 'POST' })).slug; refresh(); }
+    catch { /* fall back to the page address */ }
+  }
+  if (origin && a.slug) return origin.replace('{name}', a.slug);
+  return (state.me.public_origin || location.origin) + '/share/' + a.id;
+}
 $('#mShare').onclick = () => {
   if (!state.current) return;
-  const a = state.current;
-  const url = a.slug && state.me.app_origin ? state.me.app_origin.replace('{name}', a.slug) : location.origin + '/share/' + a.id;
-  navigator.clipboard.writeText(url).then(
-    () => toast('Share link copied to clipboard'),
-    () => toast('Link: ' + url),
+  const pending = shareUrl(state.current);
+  // ClipboardItem with a promise keeps the click's permission across the
+  // network round trip (Safari drops it otherwise).
+  const copy = typeof ClipboardItem !== 'undefined'
+    ? navigator.clipboard.write([new ClipboardItem({ 'text/plain': pending.then((u) => new Blob([u], { type: 'text/plain' })) })])
+    : pending.then((u) => navigator.clipboard.writeText(u));
+  copy.then(
+    () => pending.then((u) => toast('Copied ' + u.replace(/^https?:\/\//, ''))),
+    () => pending.then((u) => toast('Link: ' + u)),
   );
 };
 $('#mDelete').onclick = async () => {
@@ -1032,6 +1088,13 @@ async function loadMe() {
   $('#driveBtn').hidden = true;
   $('#mineBtn').hidden = false;
   $('#studioBtn').hidden = false;
+  // Describing an app replaces the paste box; pasting HTML anywhere still imports.
+  $('#pasteBox').hidden = true;
+  $('#buildForm').hidden = false;
+  $('#importHint').textContent = 'Describe an app and the Studio builds it. You can still drop .html / .tsx files anywhere, '
+    + 'paste HTML with Ctrl/⌘ V, or import from a URL.';
+  // Apps are shared by their address, not passed around as files.
+  $('#mDownload').hidden = true;
   $('#mineBtn').textContent = '\u25CE My apps';
   state.folder = '';   // a discovery gallery opens on everything, not on Unsorted
   loadGoogle();
@@ -1140,7 +1203,7 @@ function projectCard(p, canPublish) {
         <div class="glyph">${RUNTIME_GLYPH['apps-script']}</div>
         <div class="g-status ${p.status === 'review' ? 'warn' : ''}">${esc(msg)}</div>
         ${action}
-        <a class="launch-note" href="${esc(p.editUrl)}" target="_blank" rel="noopener noreferrer" data-act="edit">Open in editor ↗</a>
+        <a class="launch-note" href="${esc(studioUrl(p))}" data-act="edit">${p.canEdit ? 'Open in Studio' : 'Customize in Studio'}</a>
       </div>`;
   }
   card.innerHTML = `${top}
@@ -1211,8 +1274,12 @@ function openProject(p) {
     `<b>${esc(p.name)}</b><br>`
     + `${p.ownedByMe ? 'Yours' : 'Shared with you by ' + esc(p.owner.name || p.owner.email)}<br>`
     + `Updated ${fmtDate(p.modifiedTime)} \u00b7 version ${esc(String(p.version || ''))}<br>`
-    + (p.canEdit ? `<a href="${esc(p.editUrl)}" target="_blank" rel="noopener noreferrer">Open in editor \u2197</a>` : '');
+    + `<a href="${esc(studioUrl(p))}">${p.canEdit ? 'Open in Studio' : 'Customize in Studio'}</a>`
+    + (p.canEdit ? ` · <a href="${esc(p.editUrl)}" target="_blank" rel="noopener noreferrer" title="The project's code in Google's Apps Script editor">Code ↗</a>` : '');
 }
+
+/** The Studio, opened on a Google app: your build of it, or a copy to change. */
+const studioUrl = (p) => '/studio#from=script:' + encodeURIComponent(p.id) + '&name=' + encodeURIComponent(p.name);
 
 // --------------------------------------------------------------- google drive
 const drive = { loaded: false, tokenClient: null, token: null, clientId: '', apiKey: '' };
