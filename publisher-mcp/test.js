@@ -1089,6 +1089,22 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('"Open in Studio" on your own Google app opens its build', byScript.id === id && byScript.existing === true, JSON.stringify(byScript));
       const byCard = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { card: again.gallery_id } }) })).json();
       check('and so does its gallery card', byCard.id === id && byCard.existing === true, JSON.stringify(byCard));
+
+      // A Google app made outside the Studio: whoever can edit it edits it here from now on.
+      DEPLOYMENTS[PAGE_PROJECT] = [HEAD, webApp(2, 'dPage', 'DOMAIN', 'USER_ACCESSING')];
+      const pageUrl = SCRIPT_URL('dPage');
+      const ed = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST',
+        body: JSON.stringify({ from: { script: PAGE_PROJECT, name: 'Room finder', edit: true, launch_url: pageUrl } }) })).json();
+      const eb = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${ed.id}`)).json();
+      check('an app you can edit opens in the Studio as that live app', eb.app?.script_id === PAGE_PROJECT && eb.app.launch_url === pageUrl, JSON.stringify(eb.app));
+      googleCalls.length = 0;
+      const up = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${ed.id}/publish`, { method: 'POST', body: '{}' })).json();
+      check('and publishing updates that project and deployment, at the same URL',
+        up.script_id === PAGE_PROJECT && up.updated === true && up.launch_url === pageUrl
+        && !googleCalls.some((c) => c.method === 'POST' && c.path === '/script/projects')
+        && googleCalls.some((c) => c.method === 'PUT' && c.path === `/script/projects/${PAGE_PROJECT}/deployments/dPage`), JSON.stringify(up));
+      const reopen = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { script: PAGE_PROJECT, edit: true } }) })).json();
+      check('opening it again finds the same build', reopen.id === ed.id && reopen.existing === true);
       const snap = await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/save`, { method: 'POST', body: '{"confirm_data":true}' });
       check('a live app can\'t be overwritten by a snapshot save', snap.status === 409);
 

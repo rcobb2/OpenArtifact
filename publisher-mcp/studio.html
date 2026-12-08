@@ -1229,7 +1229,7 @@ async function startFromHash(q) {
   const [kind, ref] = (q.get('from') || '').split(':');
   const body = prompt ? { prompt }
     : kind === 'card' ? { from: { card: ref } }
-    : kind === 'script' ? { from: { script: ref, name: q.get('name') || '' } }
+    : kind === 'script' ? { from: { script: ref, name: q.get('name') || '', edit: q.get('edit') === '1', launch_url: q.get('launch') || '' } }
     : null;
   if (!body) return showHome();
   try {

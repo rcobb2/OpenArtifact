@@ -1257,11 +1257,17 @@ async function startFrom(email, from, { gallery, google }) {
     if (!page) return { status: 400, body: { error: 'This project has no HTML page to start from.' } };
     const title = String(from.name || '').replace(/\s+/g, ' ').trim().slice(0, 120) || titleFrom(files[page], 'Google app');
     const server = Object.entries(files).filter(([n]) => n.endsWith('.gs')).map(([n, s]) => `// ${n}\n${s}`).join('\n\n');
-    const project = fresh({ title, origin: { script: id, server_code: server.slice(0, 40_000) } });
-    seed(project, `Open the Google app “${title}”`, stripFoundry(files[page]),
-      `This is the page from “${title}” (${page}). Its server code stays in Google, so parts that call it `
-      + 'won’t work here until I rebuild them; tell me what to change. Publishing from the Studio makes a new '
-      + 'Google app; the original project isn’t touched.');
+    // Someone who can edit the project edits it here from now on: publishing
+    // updates that project and its deployment, at the URL people already have.
+    // (Google refuses the update if they can't edit it after all.)
+    const launch = String(from.launch_url || '');
+    const app = from.edit === true
+      ? { script_id: id, launch_url: /^https:\/\/script\.google\.com\/[^\s"<>]+\/exec$/.test(launch) ? launch : '', version: 1, script_version: null, bound_to: null, published_at: now }
+      : null;
+    const project = fresh({ title, ...(app ? { app } : {}), origin: { script: id, server_code: server.slice(0, 40_000) } });
+    seed(project, `Open “${title}”`, stripFoundry(files[page]), app
+      ? `This is “${title}”. Tell me what to change; updating publishes it to the same Google app, at the same address.`
+      : `This is “${title}”. Tell me what to change.`);
     save(project);
     return { status: 201, body: summary(project) };
   }

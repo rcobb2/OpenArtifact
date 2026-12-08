@@ -1274,12 +1274,12 @@ function openProject(p) {
     `<b>${esc(p.name)}</b><br>`
     + `${p.ownedByMe ? 'Yours' : 'Shared with you by ' + esc(p.owner.name || p.owner.email)}<br>`
     + `Updated ${fmtDate(p.modifiedTime)} \u00b7 version ${esc(String(p.version || ''))}<br>`
-    + `<a href="${esc(studioUrl(p))}">${p.canEdit ? 'Open in Studio' : 'Customize in Studio'}</a>`
-    + (p.canEdit ? ` · <a href="${esc(p.editUrl)}" target="_blank" rel="noopener noreferrer" title="The project's code in Google's Apps Script editor">Code ↗</a>` : '');
+    + `<a href="${esc(studioUrl(p))}">${p.canEdit ? 'Open in Studio' : 'Customize in Studio'}</a>`;
 }
 
-/** The Studio, opened on a Google app: your build of it, or a copy to change. */
-const studioUrl = (p) => '/studio#from=script:' + encodeURIComponent(p.id) + '&name=' + encodeURIComponent(p.name);
+/** The Studio, opened on a Google app: where it's edited, or a copy to change if you can't. */
+const studioUrl = (p) => '/studio#from=script:' + encodeURIComponent(p.id) + '&name=' + encodeURIComponent(p.name)
+  + (p.canEdit ? '&edit=1' + (p.launchUrl ? '&launch=' + encodeURIComponent(p.launchUrl) : '') : '');
 
 // --------------------------------------------------------------- google drive
 const drive = { loaded: false, tokenClient: null, token: null, clientId: '', apiKey: '' };
