@@ -159,6 +159,7 @@ async function inspect(token, file) {
     canEdit: Boolean(file.capabilities?.canEdit),
     modifiedTime: file.modifiedTime,
     editUrl: `https://script.google.com/d/${file.id}/edit`,
+    ...(file.container ? { container: file.container } : {}),
   };
   let info;
   try {
@@ -187,10 +188,44 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-/** Everything the gallery shows for this person, newest first. */
-async function discoverProjects(token) {
+/**
+ * A project Drive can't list: one made from a Sheet, Doc, Form or Slides
+ * (Extensions > Apps Script) lives inside that file, not in Drive, and no
+ * Google API lists them. Given its id, the Apps Script API names it and the
+ * file it lives in gives ownership and edit rights. Throws if this person
+ * can't see it.
+ */
+async function projectAsFile(token, scriptId) {
+  const proj = await get(token, `${SCRIPT_API}/projects/${encodeURIComponent(scriptId)}`);
+  const fields = 'id,name,ownedByMe,owners(emailAddress,displayName),capabilities(canEdit),modifiedTime,webViewLink';
+  const holder = await get(token, `${DRIVE_API}/files/${encodeURIComponent(proj.parentId || scriptId)}?fields=${fields}&supportsAllDrives=true`);
+  return {
+    id: proj.scriptId || scriptId, name: proj.title || holder.name,
+    ownedByMe: holder.ownedByMe, owners: holder.owners, capabilities: holder.capabilities,
+    modifiedTime: proj.updateTime || holder.modifiedTime,
+    ...(proj.parentId ? { container: { id: proj.parentId, name: holder.name, link: holder.webViewLink || '' } } : {}),
+  };
+}
+
+/** The script id in an editor link (script.google.com/d/ID/edit, /home/projects/ID/edit) or a bare id. */
+function scriptIdFrom(ref) {
+  const s = String(ref || '').trim();
+  const m = s.match(/script\.google\.com\/(?:[^?#]*\/)?(?:d|projects)\/([A-Za-z0-9_-]{20,})/);
+  if (m) return m[1];
+  return /^[A-Za-z0-9_-]{20,}$/.test(s) ? s : null;
+}
+
+/**
+ * Everything the gallery shows for this person, newest first: the projects
+ * Drive lists, plus ones they added by link (`extra` script ids).
+ */
+async function discoverProjects(token, extra = []) {
   const files = await listScriptFiles(token);
-  return (await mapLimit(files, CONCURRENCY, (f) => inspect(token, f))).filter(Boolean);
+  const listed = new Set(files.map((f) => f.id));
+  const added = (await mapLimit(extra.filter((id) => !listed.has(id)), CONCURRENCY,
+    (id) => projectAsFile(token, id).catch(() => null))).filter(Boolean);
+  const all = [...files, ...added].sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)));
+  return (await mapLimit(all, CONCURRENCY, (f) => inspect(token, f))).filter(Boolean);
 }
 
 const MIME = {
@@ -518,7 +553,7 @@ async function canSee(token, ids) {
 }
 
 module.exports = {
-  saveHtmlToDrive, canSee, readScript,
+  saveHtmlToDrive, canSee, readScript, projectAsFile, scriptIdFrom,
   discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, fileId,
   classify, pickWebApp, GoogleError, SCRIPT_API,
 };

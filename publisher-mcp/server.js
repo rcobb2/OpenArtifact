@@ -28,7 +28,7 @@ const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
 const { deployAppsScript, deployExistingProject, enableEmbedding } = require('./deploy.js');
 const {
-  discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, readScript, GoogleError,
+  discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, readScript, projectAsFile, scriptIdFrom, GoogleError,
 } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
@@ -761,11 +761,30 @@ async function galleryScriptIds() {
   return new Map((await resp.json()).filter((a) => a.external_id).map((a) => [a.external_id, a.id]));
 }
 
+/**
+ * Projects people added by link, by email: scripts inside a Sheet or Doc,
+ * which Drive can't list. Only ids; Google is asked again every time.
+ */
+const ADDED_FILE = path.join(process.env.TOKEN_DATA_DIR || '/data', 'google-added.json');
+function addedScripts(email) {
+  try { return JSON.parse(fs.readFileSync(ADDED_FILE, 'utf8'))[email] || []; } catch { return []; }
+}
+function setAddedScripts(email, ids) {
+  let all = {};
+  try { all = JSON.parse(fs.readFileSync(ADDED_FILE, 'utf8')); } catch { /* first one */ }
+  if (ids.length) all[email] = ids.slice(-200); else delete all[email];
+  fs.mkdirSync(path.dirname(ADDED_FILE), { recursive: true });
+  fs.writeFileSync(`${ADDED_FILE}.tmp`, JSON.stringify(all), { mode: 0o600 });
+  fs.renameSync(`${ADDED_FILE}.tmp`, ADDED_FILE);
+}
+
 /** This person's projects, from cache unless stale or `fresh`. */
 async function discoverFor(email, token, { fresh = false } = {}) {
   const cached = discoveryCache.get(email);
   if (!fresh && cached && Date.now() - cached.at < DISCOVERY_TTL_MS) return cached.projects;
-  const projects = await discoverProjects(token);
+  const added = new Set(addedScripts(email));
+  const projects = await discoverProjects(token, [...added]);
+  for (const pr of projects) pr.added = added.has(pr.id);
   const known = await galleryScriptIds();
   for (const pr of projects) pr.gallery_id = known.get(pr.id) || null;
   discoveryCache.set(email, { at: Date.now(), projects });
@@ -792,6 +811,35 @@ async function handleGoogleProjects(req, res, url, p) {
       return json(res, e instanceof GoogleError && e.status < 500 ? 403 : 502, { error: e.message });
     }
     return json(res, 200, { linked: true, can_publish: hasScopes(email, CAN_PUBLISH), projects });
+  }
+
+  // Add a project by its editor link: one inside a Sheet or Doc, which Drive can't list.
+  if ((p === '/google/projects/add' || /^\/google\/projects\/[A-Za-z0-9_-]{20,}\/forget$/.test(p)) && req.method === 'POST') {
+    if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') {
+      return json(res, 403, { error: 'Cross-site request refused' });
+    }
+    if (p.endsWith('/forget')) {
+      const id = p.split('/')[3];
+      setAddedScripts(email, addedScripts(email).filter((x) => x !== id));
+      discoveryCache.delete(email);
+      return json(res, 200, { ok: true });
+    }
+    const body = JSON.parse((await readBody(req, 16 * 1024)).toString('utf8') || '{}');
+    const id = scriptIdFrom(body.link);
+    if (!id) return json(res, 400, { error: 'Paste the link from the Apps Script editor (script.google.com/…/edit).' });
+    if (!hasScopes(email, CAN_DISCOVER)) return json(res, 403, { error: 'Connect Google first.', link_url: `/link/google?tier=${linkTier(email)}` });
+    const token = await tokenStore.getGoogleAccessToken(email, creds);
+    if (!token) return json(res, 403, { error: 'Connect Google first.', link_url: `/link/google?tier=${linkTier(email)}` });
+    try {
+      await projectAsFile(token, id);
+    } catch (e) {
+      return json(res, 404, { error: e instanceof GoogleError && e.status < 500
+        ? 'Google didn\u2019t let you open that project. Check the link, and that it\u2019s shared with you.'
+        : `Could not reach Google: ${e.message}` });
+    }
+    setAddedScripts(email, [...addedScripts(email).filter((x) => x !== id), id]);
+    discoveryCache.delete(email);
+    return json(res, 200, { id });
   }
 
   const m = p.match(/^\/google\/projects\/([A-Za-z0-9_-]{20,})\/(deploy|embed)$/);

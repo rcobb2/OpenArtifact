@@ -4,9 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Outside servers · Colgate App Foundry</title>
+<script>
+// Light or dark: your choice (the ☀/☾ button, shared by every Foundry page), else the system's.
+document.documentElement.dataset.theme = localStorage.getItem('foundry-theme')
+  || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+</script>
 <style>
   :root { --bg:#0d0d0d; --panel:#141414; --panel-2:#1c1c1c; --border:#252525; --text:#d4d4d4; --dim:#9a9a9a; --muted:#5a5a5a;
     --accent:#fab283; --ok:#5de4c7; --warn:#e5c07b; --danger:#f87171; --radius:3px; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  :root { color-scheme: dark; --on-accent: #0d0d0d; --header: rgba(13,13,13,.96); }
+  :root[data-theme="light"] { color-scheme: light; --bg: #f7f7f5; --panel: #ffffff; --panel-2: #f0efeb; --border: #dcd9d1; --text: #1d1d1b; --dim: #55524d; --muted: #77746d; --accent: #821019; --ok: #0f7b5f; --warn: #8a5a00; --danger: #b42318; --on-accent: #ffffff; --header: rgba(247,247,245,.96); }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.6 var(--mono); }
   header { height: 50px; display: flex; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--border); }
@@ -45,7 +52,7 @@
 </style>
 </head>
 <body>
-<header><b>Colgate App Foundry</b><span class="meta">/ admin / outside servers</span><span class="spacer"></span><a href="/">← Gallery</a></header>
+<header><b>Colgate App Foundry</b><span class="meta">/ admin / outside servers</span><span class="spacer"></span><button class="btn" id="themeBtn" aria-label="Switch theme"></button><a href="/">← Gallery</a></header>
 <main>
   <h1>Outside servers</h1>
   <p class="lede">Apps can't send requests (fetch, XHR, WebSockets) to any server outside the Foundry and Google unless it's approved here.
@@ -111,6 +118,21 @@ $('#addBtn').onclick = () => {
   if (host) decide(host, 'approved', 'Approved by an admin ahead of any request').then(() => { $('#addHost').value = ''; });
 };
 load();
+
+// ------------------------------------------------------------------- theme
+function themeButton() {
+  const b = document.getElementById('themeBtn');
+  const light = document.documentElement.dataset.theme === 'light';
+  b.textContent = light ? '\u263E' : '\u2600';
+  b.title = light ? 'Dark theme' : 'Light theme';
+}
+document.getElementById('themeBtn').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem('foundry-theme', next);
+  themeButton();
+};
+themeButton();
 </script>
 </body>
 </html>

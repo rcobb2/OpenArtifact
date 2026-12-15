@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Studio — Colgate App Foundry</title>
+<script>
+// Light or dark: your choice (the ☀/☾ button, shared by every Foundry page), else the system's.
+document.documentElement.dataset.theme = localStorage.getItem('foundry-theme')
+  || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+</script>
 <style>
   /* Same palette and type as the gallery (public/index.html). Generated apps
      keep their own light Colgate design inside the preview frame. */
@@ -13,6 +18,8 @@
     --ok: #5de4c7; --danger: #f87171; --warn: #e5c07b; --radius: 3px;
     --mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, monospace;
   }
+  :root { color-scheme: dark; --on-accent: #0d0d0d; --header: rgba(13,13,13,.96); }
+  :root[data-theme="light"] { color-scheme: light; --bg: #f7f7f5; --panel: #ffffff; --panel-2: #f0efeb; --border: #dcd9d1; --text: #1d1d1b; --muted: #77746d; --dim: #55524d; --accent: #821019; --accent-2: #a52a37; --ok: #0f7b5f; --danger: #b42318; --warn: #8a5a00; --on-accent: #ffffff; --header: rgba(247,247,245,.96); }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { font: 14px/1.6 var(--mono); color: var(--text); background: var(--bg); }
@@ -20,15 +27,15 @@
   button:disabled { opacity: .45; cursor: default; }
   input, textarea, select { font: inherit; color: var(--text); }
   a { color: var(--accent); }
-  ::selection { background: rgba(250,178,131,.25); }
+  ::selection { background: color-mix(in srgb, var(--accent) 25%, transparent); }
 
   header {
     height: 50px; display: flex; align-items: center; gap: 12px; padding: 0 20px;
-    background: rgba(13,13,13,.96); border-bottom: 1px solid var(--border);
+    background: var(--header); border-bottom: 1px solid var(--border);
   }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; letter-spacing: .5px; text-decoration: none; color: var(--text); }
   .brand .mark {
-    width: 24px; height: 24px; border-radius: 2px; background: var(--accent); color: #0d0d0d;
+    width: 24px; height: 24px; border-radius: 2px; background: var(--accent); color: var(--on-accent);
     display: grid; place-items: center; font-size: 12px; font-weight: 800;
   }
   .brand small { color: var(--muted); font-weight: 400; font-size: 11px; }
@@ -56,7 +63,7 @@
   }
   .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   .btn.primary { background: transparent; border-color: var(--accent); color: var(--accent); }
-  .btn.primary:hover:not(:disabled) { background: rgba(250,178,131,.1); }
+  .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
   .btn.ghost:hover:not(:disabled) { color: var(--accent); border-color: transparent; }
 
@@ -105,10 +112,10 @@
   }
   .msg.assistant { align-self: stretch; background: transparent; border-left: 2px solid var(--border); color: var(--text); }
   .msg .ver {
-    display: inline-block; margin-top: 6px; font-size: 11px; color: var(--accent); background: rgba(250,178,131,.08);
-    border: 1px solid rgba(250,178,131,.3); border-radius: 2px; padding: 0 7px; cursor: pointer;
+    display: inline-block; margin-top: 6px; font-size: 11px; color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 2px; padding: 0 7px; cursor: pointer;
   }
-  .msg .ver:hover { background: rgba(250,178,131,.16); }
+  .msg .ver:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
   .msg.assistant.err { border-left-color: var(--danger); color: var(--danger); }
   .activity { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; white-space: normal; }
   .activity:empty { display: none; }
@@ -125,7 +132,7 @@
   .connbar { display: flex; align-items: center; gap: 6px; padding: 0 12px 4px; font-size: 11px; color: var(--muted); }
   .connbar .ok { color: var(--ok); }
   .chat .composer { margin: 0 12px 12px; }
-  .composer.drop { border-color: var(--accent); background: rgba(250,178,131,.05); }
+  .composer.drop { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, transparent); }
   .atts { display: flex; flex-wrap: wrap; gap: 6px; }
   .atts:not(:empty) { margin-bottom: 8px; }
   .att { position: relative; width: 56px; height: 56px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--panel-2); }
@@ -148,10 +155,10 @@
   .pm-why .btn { margin-top: 6px; font-size: 12px; padding: 3px 9px; }
   .opt { text-align: left; border: 1px solid var(--border); background: var(--panel); border-radius: var(--radius); padding: 9px 11px; display: block; width: 100%; }
   .opt:hover:not(:disabled) { border-color: var(--accent); }
-  .opt.rec { border-color: rgba(250,178,131,.55); }
+  .opt.rec { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
   .opt .ot { font-weight: 600; font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 8px; }
   .opt .od { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
-  .opt .badge { font-size: 10px; font-weight: 600; color: #0d0d0d; background: var(--accent); border-radius: 2px; padding: 0 6px; letter-spacing: .3px; text-transform: uppercase; }
+  .opt .badge { font-size: 10px; font-weight: 600; color: var(--on-accent); background: var(--accent); border-radius: 2px; padding: 0 6px; letter-spacing: .3px; text-transform: uppercase; }
   .opt .badge[hidden] { display: none; }
   .toolbar {
     height: 46px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px;
@@ -213,6 +220,7 @@
     </div>
   </div>
   <span class="spacer"></span>
+  <button class="btn ghost" id="themeBtn" aria-label="Switch theme"></button>
   <a class="btn ghost" href="/">← Gallery</a>
 </header>
 
@@ -1245,6 +1253,21 @@ async function startFromHash(q) {
 }
 addEventListener('hashchange', route);
 route();
+
+// ------------------------------------------------------------------- theme
+function themeButton() {
+  const b = document.getElementById('themeBtn');
+  const light = document.documentElement.dataset.theme === 'light';
+  b.textContent = light ? '\u263E' : '\u2600';
+  b.title = light ? 'Dark theme' : 'Light theme';
+}
+document.getElementById('themeBtn').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem('foundry-theme', next);
+  themeButton();
+};
+themeButton();
 </script>
 </body>
 </html>

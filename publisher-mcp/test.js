@@ -152,6 +152,7 @@ const tokenEmail = (req) => (String(req.headers.authorization || '').match(/^Bea
 const DOC_ID = 'docAAAAAAAAAAAAAAAAAAAAAA';
 const SHEET_ID = 'sheetAAAAAAAAAAAAAAAAAAAA';
 const PAGE_PROJECT = 'pageProjAAAAAAAAAAAAAAAA';
+const BOUND_PROJECT = 'boundProjAAAAAAAAAAAAAAA';
 const SLIDES_ID = 'slidesAAAAAAAAAAAAAAAAAAA';
 const FOLDER_ID = 'folderSharedAAAAAAAAAAAAA';
 const PDF_ID = 'pdfAAAAAAAAAAAAAAAAAAAAAAA';
@@ -229,6 +230,10 @@ function startFakeGoogle() {
         }
       }
       // ---- PDF and CSV files in Drive, and a Google Form
+      if (url.pathname === `/drive/files/${SHEET_ID}` && /capabilities/.test(url.searchParams.get('fields') || '')) {
+        return send(200, { id: SHEET_ID, name: 'Team Schedule', ownedByMe: true, capabilities: { canEdit: true },
+          owners: [{ emailAddress: 'erin@colgate.edu', displayName: 'erin' }], webViewLink: 'https://docs.google.com/spreadsheets/d/s/edit' });
+      }
       if (url.pathname === `/drive/files/${PDF_ID}`) {
         if (url.searchParams.get('alt') === 'media') { res.writeHead(200, { 'Content-Type': 'application/pdf' }); return res.end('%PDF-fake'); }
         return send(200, { id: PDF_ID, name: 'Policy.pdf', mimeType: 'application/pdf', size: '9', webViewLink: 'https://drive.google.com/file/d/p/view' });
@@ -306,6 +311,10 @@ function startFakeGoogle() {
       const m = url.pathname.match(/^\/script\/projects\/([^/]+)(\/.*)?$/);
       if (!m) return send(404, { error: { message: 'no route' } });
       const [, id, rest = ''] = m;
+      if (rest === '' && req.method === 'GET') {
+        if (id === BOUND_PROJECT) return send(200, { scriptId: id, title: 'Roster helper', parentId: SHEET_ID, updateTime: '2026-12-10T00:00:00Z' });
+        return send(404, { error: { message: 'Requested entity was not found.' } });
+      }
       if (rest === '/deployments' && req.method === 'GET') {
         if (!DEPLOYMENTS[id]) return send(403, { error: { message: 'The caller does not have permission' } });
         return send(200, { deployments: DEPLOYMENTS[id] });
@@ -841,6 +850,29 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('deploy sets colgate.edu-only, run-as-viewer, keeping the rest of the manifest',
         manifest?.webapp?.access === 'DOMAIN' && manifest.webapp.executeAs === 'USER_ACCESSING'
         && manifest.timeZone === 'America/New_York', JSON.stringify(manifest));
+    }
+
+    console.log('\ndiscovery: scripts inside a Sheet or Doc, added by link');
+    {
+      const add = (email, link) => asBrowser(email, '/google/projects/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link }) });
+      const before = (await (await asBrowser('erin@colgate.edu', '/google/projects?refresh=1')).json()).projects;
+      check('a script inside a sheet is not listed by Drive', !before.some((p) => p.id === BOUND_PROJECT));
+      check('a link that isn\'t an editor link is refused', (await add('erin@colgate.edu', 'https://example.com/x')).status === 400);
+      check('a project Google won\'t show you can\'t be added',
+        (await add('erin@colgate.edu', 'https://script.google.com/d/missingProjAAAAAAAAAAAAA/edit')).status === 404);
+      const r = await add('erin@colgate.edu', `https://script.google.com/home/projects/${BOUND_PROJECT}/edit`);
+      check('adding it by its editor link works', r.status === 200 && (await r.json()).id === BOUND_PROJECT);
+      const after = (await (await asBrowser('erin@colgate.edu', '/google/projects')).json()).projects;
+      const bp = after.find((p) => p.id === BOUND_PROJECT);
+      check('then it shows with its name, the sheet it lives in, and edit rights from that sheet',
+        bp?.name === 'Roster helper' && bp.container?.name === 'Team Schedule' && bp.canEdit === true && bp.ownedByMe === true && bp.added === true,
+        JSON.stringify(bp));
+      const others = (await (await asBrowser('dana@colgate.edu', '/google/projects?refresh=1')).json()).projects || [];
+      check('only for the person who added it', !others.some((p) => p.id === BOUND_PROJECT));
+      check('"remove" stops showing it', (await asBrowser('erin@colgate.edu', `/google/projects/${BOUND_PROJECT}/forget`, { method: 'POST' })).status === 200
+        && !(await (await asBrowser('erin@colgate.edu', '/google/projects')).json()).projects.some((p) => p.id === BOUND_PROJECT));
+      check('adding from another site is refused', (await asBrowser('erin@colgate.edu', '/google/projects/add', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' }, body: JSON.stringify({ link: BOUND_PROJECT }) })).status === 403);
     }
 
     console.log('\ndiscovery: showing a hand-written app inline');

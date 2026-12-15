@@ -7,12 +7,19 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>
+// Light or dark: your choice (the ☀/☾ button, shared by every Foundry page), else the system's.
+document.documentElement.dataset.theme = localStorage.getItem('foundry-theme')
+  || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+</script>
 <style>
   :root {
     --bg: #0d0d0d; --panel: #141414; --panel-2: #1c1c1c; --border: #252525;
     --text: #d4d4d4; --muted: #5a5a5a; --accent: #fab283; --accent-2: #e8956d;
     --purple: #9d7cd8; --danger: #f87171; --ok: #5de4c7; --radius: 3px;
   }
+  :root { color-scheme: dark; --on-accent: #0d0d0d; --header: rgba(13,13,13,.96); }
+  :root[data-theme="light"] { color-scheme: light; --bg: #f7f7f5; --panel: #ffffff; --panel-2: #f0efeb; --border: #dcd9d1; --text: #1d1d1b; --muted: #77746d; --accent: #821019; --accent-2: #a52a37; --purple: #6b4fb3; --danger: #b42318; --ok: #0f7b5f; --on-accent: #ffffff; --header: rgba(247,247,245,.96); }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body {
@@ -23,7 +30,7 @@
   input, textarea, select { font: inherit; color: var(--text); }
 
   header {
-    position: sticky; top: 0; z-index: 20; background: rgba(13,13,13,.96);
+    position: sticky; top: 0; z-index: 20; background: var(--header);
     border-bottom: 1px solid var(--border);
     padding: 12px 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
   }
@@ -31,7 +38,7 @@
   .logo .mark {
     width: 24px; height: 24px; border-radius: 2px; flex: none;
     background: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
-    display: grid; place-items: center; color: #0d0d0d; font-size: 12px; font-weight: 800;
+    display: grid; place-items: center; color: var(--on-accent); font-size: 12px; font-weight: 800;
   }
   .logo small { color: var(--muted); font-weight: 400; font-size: 11px; margin-left: 2px; }
 
@@ -50,7 +57,7 @@
   a.btn { text-decoration: none; display: inline-flex; align-items: center; font-size: 13px; }
   .btn[hidden] { display: none; }
   .btn.primary { background: transparent; border-color: var(--accent); color: var(--accent); }
-  .btn.primary:hover { background: rgba(250,178,131,.1); }
+  .btn.primary:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .btn.danger { color: var(--danger); }
   .btn.danger:hover { border-color: var(--danger); }
 
@@ -79,7 +86,7 @@
   }
   .frow:hover { background: var(--panel); }
   .frow.active { background: var(--panel-2); border-color: var(--border); color: var(--accent); }
-  .frow.droptarget { border-color: var(--accent); background: rgba(250,178,131,.08); }
+  .frow.droptarget { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
   .frow .twisty {
     width: 14px; flex: none; text-align: center; color: var(--muted);
     font-size: 9px; transition: transform .1s;
@@ -151,6 +158,12 @@
   #gSection .g-sub { margin: 0 0 14px; font-size: 12px; color: var(--muted); }
   #gSection h2 button { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: var(--radius); font-size: 11px; padding: 1px 7px; }
   #gBanner:empty { display: none; }
+  #gAdd { display: flex; margin: 0 0 14px; max-width: 760px; }
+  #gAdd[hidden] { display: none; }
+  #gAddLink { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--border); border-right: 0; border-radius: var(--radius) 0 0 var(--radius); padding: 7px 12px; outline: none; }
+  #gAddLink:focus { border-color: var(--accent); }
+  #gAdd .btn { border-radius: 0 var(--radius) var(--radius) 0; }
+  .card-meta .gcont { color: var(--muted); }
   #gBanner {
     display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 14px; font-size: 13px;
     border: 1px dashed var(--border); border-radius: var(--radius); background: var(--panel);
@@ -175,7 +188,7 @@
   .preview .shield { position: absolute; inset: 0; }
   .preview .launch-btn.overlay {
     position: absolute; right: 8px; bottom: 8px; padding: 4px 10px; font-size: 12px; border-radius: 2px;
-    background: var(--accent); color: #0d0d0d; text-decoration: none; font-weight: 600;
+    background: var(--accent); color: var(--on-accent); text-decoration: none; font-weight: 600;
   }
   .card-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 5px; }
   .card-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -203,7 +216,7 @@
   .launch-panel .glyph { font-size: 30px; line-height: 1; opacity: .8; }
   .launch-panel .rt { font-size: 11px; color: var(--muted); letter-spacing: .5px; text-transform: uppercase; }
   .launch-panel .launch-btn {
-    background: var(--accent); color: #0d0d0d; border: 0; border-radius: var(--radius);
+    background: var(--accent); color: var(--on-accent); border: 0; border-radius: var(--radius);
     padding: 6px 14px; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; text-decoration: none;
   }
   .launch-panel .launch-btn:hover { filter: brightness(1.1); }
@@ -348,7 +361,7 @@
     border-bottom: 1px solid var(--border); cursor: pointer; font-size: 13px;
   }
   .drive-row:hover { background: var(--panel-2); }
-  .drive-row.sel { background: rgba(250,178,131,.07); }
+  .drive-row.sel { background: color-mix(in srgb, var(--accent) 7%, transparent); }
   .drive-row .dr-check { color: var(--muted); flex: none; font-size: 13px; }
   .drive-row.sel .dr-check { color: var(--accent); }
   .drive-row .dr-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -373,6 +386,7 @@
   <button class="btn" id="driveBtn">☁ Drive</button>
   <button class="btn" id="gitBtn">⎇ Backup</button>
   <a class="btn" id="reviewBtn" href="/admin/network" hidden title="Outside servers apps want to reach">Reviews</a>
+  <button class="btn" id="themeBtn" aria-label="Switch theme"></button>
   <div id="whoami"><span class="dot"></span><span id="whoamiName"></span><span class="admin" id="whoamiAdmin" hidden>ADMIN</span></div>
   <input type="file" id="filePicker" accept=".html,.htm,.tsx,.jsx,text/html" multiple hidden>
 </header>
@@ -405,6 +419,10 @@
     <section id="gSection" hidden>
       <h2>Your Apps Script projects <button id="gRefresh" title="Check Google again">↻ Refresh</button></h2>
       <p class="g-sub">Projects you own or that are shared with you in Google. Share a project in Google to put it in someone's gallery.</p>
+      <form id="gAdd" hidden>
+        <input id="gAddLink" placeholder="Made from a Sheet or Doc? Paste its Apps Script editor link (script.google.com/…/edit)">
+        <button class="btn primary">Add</button>
+      </form>
       <div id="gBanner"></div>
       <div id="gGrid"></div>
     </section>
@@ -1133,6 +1151,20 @@ async function loadGoogle(fresh = false) {
   renderGoogle();
 }
 $('#gRefresh').onclick = () => loadGoogle(true);
+$('#gAdd').onsubmit = async (e) => {
+  e.preventDefault();
+  const link = $('#gAddLink').value.trim();
+  if (!link) return;
+  try {
+    const r = await fetch('/google/projects/add', jsonReq('POST', { link }));
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 403 && body.link_url) { location.href = body.link_url; return; }
+    if (!r.ok) throw new Error(body.error || 'HTTP ' + r.status);
+    $('#gAddLink').value = '';
+    toast('Added');
+    loadGoogle(true);
+  } catch (err) { toast(err.message, true); }
+};
 
 const G_STATUS = {
   'not-deployed': 'Not published as a web app yet.',
@@ -1162,6 +1194,7 @@ function renderGoogle() {
       <a class="btn primary" href="${esc(d.link_url)}">Connect Google</a>`;
     return;
   }
+  $('#gAdd').hidden = false;
   const q = (state.q || '').toLowerCase();
   const list = d.projects.filter((p) => !p.gallery_id
     && (!state.mine || p.ownedByMe)
@@ -1169,7 +1202,8 @@ function renderGoogle() {
   if (!list.length) {
     banner.textContent = d.projects.length
       ? 'Nothing else here; every project you can see is already in the gallery above.'
-      : 'No Apps Script projects yet. Ones you create or that are shared with you will appear here.';
+      : 'No standalone Apps Script projects found. Scripts made from inside a Sheet or Doc (Extensions \u2192 Apps Script) '
+        + 'don\u2019t show up on their own; paste one\u2019s editor link above to add it.';
     return;
   }
   for (const p of list) grid.appendChild(projectCard(p, d.can_publish));
@@ -1213,12 +1247,20 @@ function projectCard(p, canPublish) {
         <span class="runtime-badge apps-script">APPS SCRIPT</span>
         <span class="gsrc">${p.ownedByMe ? 'Yours' : 'Shared with you'}</span>
         ${p.ownedByMe ? '' : `<span class="owner">${esc(p.owner.name || p.owner.email)}</span>`}
+        ${p.container ? `<span class="gcont" title="This script lives inside this file">in ${esc(p.container.name)}</span>` : ''}
+        ${p.added ? `<a href="#" class="gcont" data-act="forget" title="Stop showing this project here">remove</a>` : ''}
         <span>${fmtDate(p.modifiedTime)}</span>
       </div>
     </div>`;
   card.querySelectorAll('[data-act], .launch-btn').forEach((el) => el.addEventListener('click', (e) => e.stopPropagation()));
   const deployBtn = card.querySelector('[data-act="deploy"]');
   if (deployBtn) deployBtn.onclick = (e) => { e.stopPropagation(); deployProject(p, canPublish, deployBtn, 'deploy'); };
+  const forget = card.querySelector('[data-act="forget"]');
+  if (forget) forget.onclick = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    try { await api(`/google/projects/${encodeURIComponent(p.id)}/forget`, { method: 'POST' }); loadGoogle(true); }
+    catch (err) { toast(err.message, true); }
+  };
   const embedBtn = card.querySelector('[data-act="embed"]');
   if (embedBtn) embedBtn.onclick = (e) => { e.stopPropagation(); deployProject(p, canPublish, embedBtn, 'embed'); };
   if (inline) card.onclick = () => openProject(p);
@@ -1613,6 +1655,21 @@ $('#gitModal').addEventListener('click', (e) => { if (e.target === $('#gitModal'
 $('#gitSaveConfig').onclick = gitSaveConfig;
 $('#gitCommitBtn').onclick = () => gitSync(false);
 $('#gitPushBtn').onclick = () => gitSync(true);
+
+// ------------------------------------------------------------------- theme
+function themeButton() {
+  const b = document.getElementById('themeBtn');
+  const light = document.documentElement.dataset.theme === 'light';
+  b.textContent = light ? '\u263E' : '\u2600';
+  b.title = light ? 'Dark theme' : 'Light theme';
+}
+document.getElementById('themeBtn').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem('foundry-theme', next);
+  themeButton();
+};
+themeButton();
 </script>
 </body>
 </html>
