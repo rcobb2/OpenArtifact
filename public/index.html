@@ -1310,6 +1310,8 @@ const PROJECT_ACTIONS = {
     path: 'deploy',
     confirm: (p) => `Change how \u201c${p.name}\u201d runs?\n\n`
       + 'Right now it runs as its owner, so everyone who opens it reads and changes your files with your access. '
+      + 'That is right for an app that shows each person only their own rows from a private sheet: if yours does, '
+      + 'leave it as it is and press Cancel, because after this change everyone would need the whole sheet shared with them.\n\n'
       + 'After this it opens to colgate.edu accounts only and runs as whoever opens it: each person reaches only '
       + 'the sheets and files Google already lets them reach, so share the sheet with the people who should use the app.\n\n'
       + 'This updates the existing deployment, so its URL stays the same. It publishes the code currently in the editor '

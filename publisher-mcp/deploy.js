@@ -44,13 +44,19 @@ function toScriptFiles(files) {
   return out;
 }
 
-/** Reject a manifest that would run as the deployer or escape the domain. */
-function assertSafeManifest(files) {
+/**
+ * Reject a manifest that would run as the deployer or escape the domain.
+ * allowOwner: running as the deployer is allowed, only for code that is safe
+ * that way. The Studio sets it for apps whose server code it generated entirely
+ * (rows per viewer), and for a project that already ran as its owner; never
+ * from anything a caller supplies.
+ */
+function assertSafeManifest(files, { allowOwner = false } = {}) {
   let manifest;
   try { manifest = JSON.parse(files['appsscript.json']); }
   catch { throw new Error('appsscript.json is not valid JSON'); }
   const webapp = manifest.webapp || {};
-  if (webapp.executeAs !== 'USER_ACCESSING') {
+  if (webapp.executeAs !== 'USER_ACCESSING' && !(allowOwner && webapp.executeAs === 'USER_DEPLOYING')) {
     throw new Error(
       'appsscript.json must set webapp.executeAs = "USER_ACCESSING". Running as the deployer '
       + 'would give every viewer the publisher\'s access to campus data.');
@@ -97,8 +103,8 @@ async function api(accessToken, method, path, body) {
  *   https://www.googleapis.com/auth/script.projects
  *   https://www.googleapis.com/auth/script.deployments
  */
-async function deployAppsScript({ accessToken, title, files, previous, parentId = null }) {
-  assertSafeManifest(files);
+async function deployAppsScript({ accessToken, title, files, previous, parentId = null, allowOwner = false }) {
+  assertSafeManifest(files, { allowOwner });
   const scriptFiles = toScriptFiles(files);
 
   if (DEMO) {
@@ -301,7 +307,7 @@ async function enableEmbedding({ accessToken, scriptId, launchUrl, origin = FOUN
  * deployment stay, so the URL people have keeps working.
  */
 const ALLOWALL = /setXFrameOptionsMode\s*\(\s*HtmlService\.XFrameOptionsMode\.ALLOWALL\s*\)/;
-async function updateScriptPage({ accessToken, scriptId, launchUrl = '', page, html, extraFiles = {}, scopes = [], sheets = false }) {
+async function updateScriptPage({ accessToken, scriptId, launchUrl = '', page, html, extraFiles = {}, scopes = [], sheets = false, rowAccess = false }) {
   const { files: current = [] } = await api(accessToken, 'GET', `/projects/${scriptId}/content`);
   const files = fromScriptFiles(current);
   if (!(page in files)) throw new Error(`The project no longer has ${page}; was it renamed in the editor?`);
@@ -310,7 +316,15 @@ async function updateScriptPage({ accessToken, scriptId, launchUrl = '', page, h
   let manifest;
   try { manifest = JSON.parse(files['appsscript.json'] || '{}'); }
   catch { throw new Error('The project\'s appsscript.json is not valid JSON.'); }
-  manifest.webapp = { access: 'DOMAIN', executeAs: 'USER_ACCESSING' };
+  // How it runs is the owner's choice, kept as it was: an app that shows each
+  // person only their rows usually runs as its owner, so the sheet stays private.
+  const asOwner = manifest.webapp?.executeAs === 'USER_DEPLOYING';
+  if (rowAccess && !asOwner) {
+    throw new Error('This app shows each person only their own rows, which needs it to run as you (so the sheet can stay '
+      + 'private), but this project runs as each viewer. In the Apps Script editor, set Deploy \u2192 Manage deployments '
+      + '\u2192 Execute as: Me, then publish again.');
+  }
+  manifest.webapp = { access: 'DOMAIN', executeAs: asOwner ? 'USER_DEPLOYING' : 'USER_ACCESSING' };
   // Explicit scopes replace Google's detection, so add ours; otherwise Google detects them.
   if (Array.isArray(manifest.oauthScopes)) manifest.oauthScopes = [...new Set([...manifest.oauthScopes, ...scopes])];
   if (sheets) {
@@ -321,7 +335,7 @@ async function updateScriptPage({ accessToken, scriptId, launchUrl = '', page, h
   files['appsscript.json'] = JSON.stringify(manifest, null, 2);
   const server = Object.entries(files).filter(([n]) => n.endsWith('.gs')).map(([, v]) => v).join('\n');
   if (!/function\s+doGet\s*\(/.test(server)) throw new Error('The project has no doGet() function, so it cannot run as a web app.');
-  const result = await deployAppsScript({ accessToken, title: '', files, previous: { scriptId, launchUrl } });
+  const result = await deployAppsScript({ accessToken, title: '', files, previous: { scriptId, launchUrl }, allowOwner: asOwner });
   return { ...result, frameable: ALLOWALL.test(server), scopes: manifest.oauthScopes || scopes };
 }
 

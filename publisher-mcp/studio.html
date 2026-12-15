@@ -173,6 +173,9 @@ document.documentElement.dataset.theme = localStorage.getItem('foundry-theme')
   .checkbar ul { margin: 0; padding-left: 18px; flex: 1; }
   .databar { display: none; padding: 7px 14px; background: rgba(229,192,123,.08); color: var(--warn); font-size: 12px; border-bottom: 1px solid rgba(229,192,123,.3); }
   .databar.on { display: block; }
+  .databar .viewas { display: inline-flex; gap: 6px; align-items: center; margin-left: 8px; }
+  .databar .viewas input { width: 220px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 1px 6px; font-size: 12px; }
+  .msg .model { margin-top: 6px; font-size: 10px; color: var(--muted); letter-spacing: .3px; }
   .livebar { display: none; padding: 7px 14px; background: rgba(93,228,199,.06); color: var(--ok); font-size: 12px; border-bottom: 1px solid rgba(93,228,199,.25); }
   .livebar.on { display: block; }
   .livebar a { color: inherit; }
@@ -397,6 +400,7 @@ async function openProject(id) {
     if (m.role === 'assistant') {
       const prompt = p.messages[i - 1]?.content;
       const el = addMsg(m.role, m.content);
+      modelTag(el, m.model);
       // An agent turn can save several versions (e.g. a fix after a failed check).
       while (p.versions[vi] && p.versions[vi].prompt === prompt) attachVersion(el, p.versions[vi++]);
       continue;
@@ -473,12 +477,29 @@ function selectVersion(v) {
   } else if (src.length) {
     parts.push('Built with data from ' + src.map((x) => link(x, x.name)).join(', ') + '.');
   }
-  if (parts.length && !S.project.app) {
+  const restricted = sets.filter((d) => d.access);
+  if (restricted.length) {
+    const a = restricted[0].access;
+    parts.push(`Each person sees only rows whose \u201c${esc(a.viewer)}\u201d lists them`
+      + (a.admin ? `; people in \u201c${esc(a.admin)}\u201d see all` : '') + '. Publish it as a Google app; it can\u2019t be a snapshot.'
+      + `<span class="viewas">Preview as <input id="viewAs" type="email" value="${esc(S.project.view_as || '')}" title="See the preview as this person would"></span>`);
+  }
+  if (parts.length && !S.project.app && !restricted.length) {
     parts.push(sets.length ? 'A snapshot carries a copy of that data; a Google app reads it live.'
       : 'Whoever can see this app sees what it shows from those files.');
   }
   $('#databar').classList.toggle('on', parts.length > 0);
   $('#databar').innerHTML = parts.join(' ');
+  const va = $('#viewAs');
+  if (va) va.onchange = async () => {
+    try {
+      const r = await api('/studio/api/projects/' + S.project.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ view_as: va.value }) });
+      S.project.view_as = r.view_as;
+      // The preview now carries only the rows this person would get.
+      for (const v of r.versions || []) { const k = S.project.versions.find((x) => x.n === v.n); if (k) Object.assign(k, v); }
+      selectVersion(S.project.versions.find((x) => x.n === S.version?.n) || S.project.versions.at(-1));
+    } catch (e) { toast(esc(e.message), true); }
+  };
   renderCanvas();
 }
 
@@ -611,6 +632,7 @@ async function runTurn(prompt, attachments = []) {
           a.textContent = data.what === 'docs' ? 'Connect Google Docs, Sheets and Slides' : 'Connect Google';
           bubble.appendChild(a);
         }
+        else if (event === 'model') modelTag(bubble, data.model, data.why);
         else if (event === 'error') throw new Error(data.error);
         else if (event === 'done') finishTurn(bubble, status, data);
       }
@@ -670,9 +692,20 @@ function addVersion(bubble, v) {
   $('#work').classList.add('show-stage');
 }
 
+/** Which model answered: the Studio picks a fast or a stronger one per turn. */
+function modelTag(bubble, model, why = '') {
+  if (!model || bubble.querySelector('.model')) return;
+  const t = document.createElement('div');
+  t.className = 'model';
+  t.textContent = model.replace(/^[^/]+\//, '');
+  if (why) t.title = 'Picked for this turn: ' + why;
+  bubble.appendChild(t);
+}
+
 function finishTurn(bubble, status, data) {
   status.remove();
   bubble.firstChild.nodeValue = data.message || (data.version ? 'Here you go.' : '');
+  modelTag(bubble, data.model);
   if (data.truncated) {
     bubble.firstChild.nodeValue += '\n\n(The reply was cut off before the app was finished. Try asking again, or ask for a smaller change.)';
   }

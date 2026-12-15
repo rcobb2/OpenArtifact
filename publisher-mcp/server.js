@@ -743,10 +743,10 @@ const handleStudio = createStudio({
   apps: {
     canPublish: (email) => hasScopes(email, CAN_PUBLISH),
     linkUrl: (email, ret) => `/link/google?tier=creator${ret ? `&return=${encodeURIComponent(ret)}` : ''}`,
-    async deploy(email, { title, files, parentId, previous }) {
+    async deploy(email, { title, files, parentId, previous, allowOwner = false }) {
       const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
       if (!token) throw new Error('Your Google account is not linked. Connect it from the gallery, then publish again.');
-      return deployAppsScript({ accessToken: token, title, files, parentId, previous });
+      return deployAppsScript({ accessToken: token, title, files, parentId, previous, allowOwner });
     },
     async updatePage(email, args) {
       const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });

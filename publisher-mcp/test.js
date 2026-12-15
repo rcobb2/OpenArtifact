@@ -153,6 +153,7 @@ const DOC_ID = 'docAAAAAAAAAAAAAAAAAAAAAA';
 const SHEET_ID = 'sheetAAAAAAAAAAAAAAAAAAAA';
 const PAGE_PROJECT = 'pageProjAAAAAAAAAAAAAAAA';
 const BOUND_PROJECT = 'boundProjAAAAAAAAAAAAAAA';
+const ACCESS_SHEET = 'accessSheetAAAAAAAAAAAAA';
 const SLIDES_ID = 'slidesAAAAAAAAAAAAAAAAAAA';
 const FOLDER_ID = 'folderSharedAAAAAAAAAAAAA';
 const PDF_ID = 'pdfAAAAAAAAAAAAAAAAAAAAAAA';
@@ -287,6 +288,17 @@ function startFakeGoogle() {
         res.writeHead(200, { 'Content-Type': 'text/markdown' });
         return res.end('# Team Handbook\n\nOffice hours are posted weekly.');
       }
+      if (url.pathname === `/sheets/spreadsheets/${ACCESS_SHEET}`) {
+        return send(200, { properties: { title: 'Fall Checklist' }, spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/a/edit',
+          sheets: [{ properties: { title: 'Checklist' } }] });
+      }
+      if (url.pathname.startsWith(`/sheets/spreadsheets/${ACCESS_SHEET}/values/`)) {
+        return send(200, { values: [['Item', 'Owner', 'Admins'],
+          ['Keys returned', 'erin@colgate.edu', 'robyn@colgate.edu'],
+          ['Room check', 'dana@colgate.edu, erin@colgate.edu', ''],
+          ['Badge', 'dana@colgate.edu', ''],
+          ['Laptop', 'zed@colgate.edu', '']] });
+      }
       if (url.pathname === `/sheets/spreadsheets/${SHEET_ID}`) {
         return send(200, { properties: { title: 'Team Schedule' }, spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/s/edit',
           sheets: [{ properties: { title: 'Shifts', gridProperties: { rowCount: 215, columnCount: 5 } } },
@@ -414,6 +426,17 @@ function startFakeHarness() {
       turn.serverName = init.result?.serverInfo?.name;
       turn.filesSeen = (turn.files || []).map((f) => ({ name: f.name, isData: /^data:image\/png;base64,/.test(f.uri) }));
       sse('text', { delta: 'Working on it. ' });
+      const callTool = async (name, args, id) => (await rpc(turn.mcp_url, 'tools/call', { name, arguments: args }, id)).result;
+      if (/rows per person/.test(turn.prompt)) {
+        turn.attach = await callTool('attach_sheet_data', { file: ACCESS_SHEET, name: 'checklist', viewer_column: 'B', admin_column: 'Admins' }, 40);
+        turn.badColumn = await callTool('attach_sheet_data', { file: ACCESS_SHEET, name: 'x', viewer_column: 'Nope' }, 41);
+        await callTool('write_artifact', { html: '<!doctype html><title>Checklist</title><ul id="l"></ul><script>foundry.viewer().then(function(v){document.title=v.email;});foundry.data("checklist").then(function(d){});</script>' }, 42);
+        sse('text', { delta: 'Done.' }); sse('done', {}); return res.end();
+      }
+      if (/^(tweak|still)/.test(turn.prompt)) {
+        await callTool('write_artifact', { html: '<!doctype html><title>Tweak</title><h1>Hi</h1>' }, 43);
+        sse('text', { delta: 'Done.' }); sse('done', {}); return res.end();
+      }
       if (/use every new tool/.test(turn.prompt)) {
         const call = async (name, args, id) => (await rpc(turn.mcp_url, 'tools/call', { name, arguments: args }, id)).result;
         turn.noPreview = await call('check_preview', {}, 20);
@@ -591,7 +614,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
     GOOGLE_FORMS_API: `http://localhost:${PORTS.google}/forms`,
     WORKER_URL: `http://localhost:${PORTS.google}/worker`,
     COLGATE_WEB_BASE: `http://localhost:${PORTS.google}/colgate`,
-    STUDIO_MODEL: 'openai/fake', STUDIO_AGENT_URL: `http://localhost:${PORTS.harness}/v1/agent`,
+    STUDIO_MODEL: 'openai/fake', STUDIO_MODEL_FAST: 'openai/fast', STUDIO_MODEL_SMART: 'anthropic/smart', STUDIO_AGENT_URL: `http://localhost:${PORTS.harness}/v1/agent`,
     APPS_SCRIPT_LIVE: '1',
   }, __dirname);
   const DOCS = `${G}drive.readonly ${G}spreadsheets.readonly ${G}presentations.readonly`;
@@ -1410,6 +1433,73 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       });
       const me = await (await galleryAs('gina@colgate.edu', '/api/me')).json();
       check('the gallery tells the page its public address', me.public_origin === `http://localhost:${PORTS.gallery}`, JSON.stringify(me));
+    }
+
+    console.log('\nstudio: a fast or strong model per turn');
+    {
+      const agentAs = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.agentMcp}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const { id } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      const t1 = await studioTurn('erin@colgate.edu', id, 'tweak: a hello page', PORTS.agentMcp);
+      check('a first build goes to the strong model', harnessTurns.at(-1).model === 'anthropic/smart' && t1.done?.model === 'anthropic/smart', harnessTurns.at(-1).model);
+      check('and the browser is told which and why', t1.events.some((e) => e.event === 'model' && e.data.why === 'first build'));
+      await studioTurn('erin@colgate.edu', id, 'tweak: make the title blue', PORTS.agentMcp);
+      check('a small change to a working app goes to the fast one', harnessTurns.at(-1).model === 'openai/fast', harnessTurns.at(-1).model);
+      await studioTurn('erin@colgate.edu', id, "still: it's broken, nothing shows", PORTS.agentMcp);
+      check('"it\'s broken" goes to the strong one', harnessTurns.at(-1).model === 'anthropic/smart');
+      const kept = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}`)).json();
+      check('each reply records its model', kept.messages.filter((m) => m.role === 'assistant').map((m) => m.model).join() === 'anthropic/smart,openai/fast,anthropic/smart');
+    }
+
+    console.log('\nstudio: each person sees only their rows');
+    {
+      const agentAs = (email, p, opts = {}) => fetch(`http://localhost:${PORTS.agentMcp}${p}`, {
+        ...opts, headers: { 'X-Forwarded-Email': email, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      });
+      const { id } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      const t = await studioTurn('erin@colgate.edu', id, 'rows per person: a checklist', PORTS.agentMcp);
+      const turn = harnessTurns.at(-1);
+      const a = JSON.parse(turn.attach?.content?.[0]?.text || '{}');
+      check('attach_sheet_data takes the viewer column by letter and the admin column by name',
+        /"Owner"/.test(a.row_access || '') && /"Admins"/.test(a.row_access), JSON.stringify(a).slice(0, 300));
+      check('an unknown column is refused, listing the headers', turn.badColumn?.isError && /Owner/.test(turn.badColumn.content[0].text));
+      const block = (html, name) => JSON.parse((html.match(new RegExp(`id="foundry-${name}">([\\s\\S]*?)<\\/script>`)) || [])[1] || 'null');
+      const v = t.done?.version?.html || '';
+      check('the preview carries only the builder\'s own rows', block(v, 'data-checklist')?.rows.map((r) => r[0]).join() === 'Keys returned,Room check', v.slice(0, 200));
+      check('and says who is viewing', block(v, 'viewer')?.email === 'erin@colgate.edu' && block(v, 'viewer').admin === false);
+      const pa = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}`, { method: 'PATCH', body: '{"view_as":"robyn@colgate.edu"}' })).json();
+      const va = pa.versions?.at(-1)?.html || '';
+      check('"Preview as" an admin shows every row', block(va, 'data-checklist')?.rows.length === 4 && block(va, 'viewer').admin === true, JSON.stringify(pa).slice(0, 200));
+      await agentAs('erin@colgate.edu', `/studio/api/projects/${id}`, { method: 'PATCH', body: '{"view_as":"dana@colgate.edu"}' });
+      const asDana = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}`)).json();
+      check('and as someone else, only theirs', block(asDana.versions.at(-1).html, 'data-checklist')?.rows.map((r) => r[0]).join() === 'Room check,Badge');
+      const sv = await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/save`, { method: 'POST', body: '{"confirm_data":true}' });
+      check('it can\'t be saved as a snapshot (every row would be in it)', sv.status === 409 && (await sv.json()).needs_publish === true);
+
+      googleCalls.length = 0;
+      const pub = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/publish`, { method: 'POST', body: '{}' })).json();
+      const create = googleCalls.find((c) => c.method === 'POST' && c.path === '/script/projects');
+      const put = googleCalls.find((c) => c.method === 'PUT' && c.path.endsWith('/content'));
+      const files = Object.fromEntries((put ? JSON.parse(put.body).files : []).map((f) => [f.name, f.source]));
+      const manifest = JSON.parse(files.appsscript || '{}');
+      check('published, it runs as its owner, colgate.edu only, as a standalone project (the sheet stays private)',
+        /\/exec$/.test(pub.launch_url || '') && manifest.webapp?.executeAs === 'USER_DEPLOYING' && manifest.webapp.access === 'DOMAIN'
+        && !JSON.parse(create?.body || '{}').parentId, JSON.stringify({ pub, webapp: manifest.webapp }));
+      check('its server code filters rows by the signed-in viewer and offers foundry.viewer()',
+        /Session\.getActiveUser\(\)\.getEmail\(\)/.test(files.Code || '') && /function rowsFor_/.test(files.Code)
+        && /function getViewer\(\)/.test(files.Code) && /"viewer": "Owner"/.test(files.Code) && /"admin": "Admins"/.test(files.Code)
+        && !/function saveSheet/.test(files.Code), (files.Code || '').slice(0, 300));
+      check('it asks to know the viewer\'s email and read sheets, nothing else',
+        JSON.stringify(manifest.oauthScopes) === JSON.stringify(['https://www.googleapis.com/auth/spreadsheets.readonly', 'https://www.googleapis.com/auth/userinfo.email']));
+      check('the page has no rows in it and knows it runs as its owner',
+        !/id="foundry-data-/.test(files.index || 'id="foundry-data-') && /<meta name="foundry-run-as" content="owner">/.test(files.index));
+
+      const { assertSafeManifest } = require('./deploy.js');
+      const asOwner = { 'appsscript.json': JSON.stringify({ webapp: { access: 'DOMAIN', executeAs: 'USER_DEPLOYING' } }) };
+      let threw = '';
+      try { assertSafeManifest(asOwner); } catch (e) { threw = e.message; }
+      check('anything else that runs as its owner is still refused', /USER_ACCESSING/.test(threw));
     }
 
     console.log('\nstudio: pasted pictures');
