@@ -1211,6 +1211,16 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         && JSON.parse(pageFiles.appsscript || '{}').webapp?.executeAs === 'USER_ACCESSING', Object.keys(pageFiles).join(','));
       const reopen = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { script: PAGE_PROJECT, edit: true } }) })).json();
       check('opening it again finds the same build', reopen.id === ed.id && reopen.existing === true);
+      // A build that got the old "rebuild the server calls" note gets the in-place one once.
+      const noteFile = path.join(tmp, 'mcp-agent', 'studio', `${ed.id}.json`);
+      const nj = JSON.parse(fs.readFileSync(noteFile, 'utf8'));
+      nj.origin.told = true;
+      fs.writeFileSync(noteFile, JSON.stringify(nj));
+      await studioTurn('erin@colgate.edu', ed.id, 'tweak: save the reviews', PORTS.agentMcp);
+      check('an in-place build told the old note is told to keep the script\'s own functions',
+        /edits an existing Apps Script project in place/.test(harnessTurns.at(-1).prompt) && /listRooms/.test(harnessTurns.at(-1).prompt));
+      await studioTurn('erin@colgate.edu', ed.id, 'tweak: again', PORTS.agentMcp);
+      check('(once)', !/in place/.test(harnessTurns.at(-1).prompt));
 
       // A build opened before pages were recorded: publishing finds the page, never replaces the project.
       const edFile = path.join(tmp, 'mcp-agent', 'studio', `${ed.id}.json`);
