@@ -294,7 +294,39 @@ async function enableEmbedding({ accessToken, scriptId, launchUrl, origin = FOUN
   });
 }
 
+/**
+ * Publish a Studio edit of a project made outside the Studio (opened or
+ * imported from the gallery). Only its page changes, plus the Foundry's data
+ * helpers when the app uses them; its own server code, other files and
+ * deployment stay, so the URL people have keeps working.
+ */
+const ALLOWALL = /setXFrameOptionsMode\s*\(\s*HtmlService\.XFrameOptionsMode\.ALLOWALL\s*\)/;
+async function updateScriptPage({ accessToken, scriptId, launchUrl = '', page, html, extraFiles = {}, scopes = [], sheets = false }) {
+  const { files: current = [] } = await api(accessToken, 'GET', `/projects/${scriptId}/content`);
+  const files = fromScriptFiles(current);
+  if (!(page in files)) throw new Error(`The project no longer has ${page}; was it renamed in the editor?`);
+  files[page] = html;
+  Object.assign(files, extraFiles);
+  let manifest;
+  try { manifest = JSON.parse(files['appsscript.json'] || '{}'); }
+  catch { throw new Error('The project\'s appsscript.json is not valid JSON.'); }
+  manifest.webapp = { access: 'DOMAIN', executeAs: 'USER_ACCESSING' };
+  // Explicit scopes replace Google's detection, so add ours; otherwise Google detects them.
+  if (Array.isArray(manifest.oauthScopes)) manifest.oauthScopes = [...new Set([...manifest.oauthScopes, ...scopes])];
+  if (sheets) {
+    const deps = manifest.dependencies ||= {};
+    const adv = deps.enabledAdvancedServices ||= [];
+    if (!adv.some((x) => x.serviceId === 'sheets')) adv.push({ userSymbol: 'Sheets', serviceId: 'sheets', version: 'v4' });
+  }
+  files['appsscript.json'] = JSON.stringify(manifest, null, 2);
+  const server = Object.entries(files).filter(([n]) => n.endsWith('.gs')).map(([, v]) => v).join('\n');
+  if (!/function\s+doGet\s*\(/.test(server)) throw new Error('The project has no doGet() function, so it cannot run as a web app.');
+  const result = await deployAppsScript({ accessToken, title: '', files, previous: { scriptId, launchUrl } });
+  return { ...result, frameable: ALLOWALL.test(server), scopes: manifest.oauthScopes || scopes };
+}
+
 module.exports = {
+  updateScriptPage,
   deployAppsScript, deployExistingProject, enableEmbedding, toScriptFiles, fromScriptFiles,
   assertSafeManifest,
 };

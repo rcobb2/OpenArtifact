@@ -26,9 +26,9 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
-const { deployAppsScript, deployExistingProject, enableEmbedding } = require('./deploy.js');
+const { deployAppsScript, deployExistingProject, enableEmbedding, updateScriptPage } = require('./deploy.js');
 const {
-  discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, readScript, projectAsFile, scriptIdFrom, GoogleError,
+  discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, readScript, projectAsFile, scriptIdFrom, inspect: inspectProject, GoogleError,
 } = require('./google.js');
 const { createStudio } = require('./studio.js');
 const fs = require('node:fs');
@@ -651,6 +651,11 @@ function studioGoogle() {
     async readSheetData(email, ref, range) { const t = await token(email, DOCS_SCOPES); return t ? readSheetData(t, ref, range) : null; },
     // Both tiers include script.projects(.readonly); discovery needs a link either way.
     async readScript(email, scriptId) { const t = await token(email, CAN_DISCOVER); return t ? readScript(t, scriptId) : null; },
+    /** { card } as the gallery's project list shows it (card null if hidden from them), or null if not linked. */
+    async inspectScript(email, scriptId) {
+      const t = await token(email, CAN_DISCOVER);
+      return t ? { card: await inspectProject(t, await projectAsFile(t, scriptId)) } : null;
+    },
     linkUrl: (email, ret) => `/link/google?tier=${linkTier(email)}${ret ? `&return=${encodeURIComponent(ret)}` : ''}`,
   };
 }
@@ -742,6 +747,11 @@ const handleStudio = createStudio({
       const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
       if (!token) throw new Error('Your Google account is not linked. Connect it from the gallery, then publish again.');
       return deployAppsScript({ accessToken: token, title, files, parentId, previous });
+    },
+    async updatePage(email, args) {
+      const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
+      if (!token) throw new Error('Your Google account is not linked. Connect it from the gallery, then publish again.');
+      return updateScriptPage({ accessToken: token, ...args });
     },
   },
   // Where the agent harness reaches the Studio tools.

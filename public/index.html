@@ -164,6 +164,7 @@ document.documentElement.dataset.theme = localStorage.getItem('foundry-theme')
   #gAddLink:focus { border-color: var(--accent); }
   #gAdd .btn { border-radius: 0 var(--radius) var(--radius) 0; }
   .card-meta .gcont { color: var(--muted); }
+  .card-meta .gimport { margin-left: auto; padding: 2px 10px; font-size: 12px; }
   #gBanner {
     display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 14px; font-size: 13px;
     border: 1px dashed var(--border); border-radius: var(--radius); background: var(--panel);
@@ -418,10 +419,10 @@ document.documentElement.dataset.theme = localStorage.getItem('foundry-theme')
 
     <section id="gSection" hidden>
       <h2>Your Apps Script projects <button id="gRefresh" title="Check Google again">↻ Refresh</button></h2>
-      <p class="g-sub">Projects you own or that are shared with you in Google. Share a project in Google to put it in someone's gallery.</p>
+      <p class="g-sub">Projects you own or that are shared with you in Google. <b>Import</b> one you can edit to give it a gallery card and a Foundry address, and to edit it in the Studio.</p>
       <form id="gAdd" hidden>
-        <input id="gAddLink" placeholder="Made from a Sheet or Doc? Paste its Apps Script editor link (script.google.com/…/edit)">
-        <button class="btn primary">Add</button>
+        <input id="gAddLink" placeholder="Import an Apps Script: paste its editor link (script.google.com/…/edit), even one inside a Sheet or Doc">
+        <button class="btn primary">Import</button>
       </form>
       <div id="gBanner"></div>
       <div id="gGrid"></div>
@@ -1151,6 +1152,29 @@ async function loadGoogle(fresh = false) {
   renderGoogle();
 }
 $('#gRefresh').onclick = () => loadGoogle(true);
+/**
+ * Import: a gallery card for the script (live from Google, with a Foundry
+ * address) and a Studio build linked to it, so the card's "Open in Studio"
+ * edits it. Only someone Google lets edit the script can.
+ */
+async function importProject(id, name, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Importing\u2026'; }
+  try {
+    const r = await fetch('/studio/api/projects', jsonReq('POST', { from: { script: id, name, import: true } }));
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 403 && body.link_url) { location.href = body.link_url; return false; }
+    if (!r.ok) throw new Error(body.error || 'HTTP ' + r.status);
+    toast(body.existing ? `\u201c${body.title}\u201d is already imported` : `Imported \u201c${body.title}\u201d`);
+    refresh(); loadGoogle(true);
+    return true;
+  } catch (err) {
+    toast(err.message, true);
+    if (btn) { btn.disabled = false; btn.textContent = 'Import'; }
+    return false;
+  }
+}
+
+// The box: remember the project (Drive can't list ones inside a Sheet or Doc), then import it.
 $('#gAdd').onsubmit = async (e) => {
   e.preventDefault();
   const link = $('#gAddLink').value.trim();
@@ -1161,8 +1185,8 @@ $('#gAdd').onsubmit = async (e) => {
     if (r.status === 403 && body.link_url) { location.href = body.link_url; return; }
     if (!r.ok) throw new Error(body.error || 'HTTP ' + r.status);
     $('#gAddLink').value = '';
-    toast('Added');
-    loadGoogle(true);
+    // Not an editor: it still shows below, with Customize in Studio.
+    if (!(await importProject(body.id, ''))) loadGoogle(true);
   } catch (err) { toast(err.message, true); }
 };
 
@@ -1230,6 +1254,8 @@ function projectCard(p, canPublish) {
     const msg = p.status === 'review' ? p.reason : (G_STATUS[p.status] || '');
     const action = p.status === 'not-deployed' && p.canEdit
       ? `<button class="btn primary" data-act="deploy">Publish as web app</button>`
+      : p.status === 'review' && p.canEdit
+      ? `<button class="btn primary" data-act="deploy">${p.executeAs === 'USER_DEPLOYING' ? 'Run it as each viewer' : 'Limit it to colgate.edu'}</button>`
       : p.status === 'not-deployed'
         ? `<span class="g-status">Ask ${esc(p.owner.name || p.owner.email)} to publish it.</span>`
         : '';
@@ -1249,12 +1275,15 @@ function projectCard(p, canPublish) {
         ${p.ownedByMe ? '' : `<span class="owner">${esc(p.owner.name || p.owner.email)}</span>`}
         ${p.container ? `<span class="gcont" title="This script lives inside this file">in ${esc(p.container.name)}</span>` : ''}
         ${p.added ? `<a href="#" class="gcont" data-act="forget" title="Stop showing this project here">remove</a>` : ''}
+        ${p.canEdit ? `<button class="btn primary gimport" data-act="import" title="Give it a gallery card and a Foundry address, and edit it in the Studio">Import</button>` : ''}
         <span>${fmtDate(p.modifiedTime)}</span>
       </div>
     </div>`;
   card.querySelectorAll('[data-act], .launch-btn').forEach((el) => el.addEventListener('click', (e) => e.stopPropagation()));
   const deployBtn = card.querySelector('[data-act="deploy"]');
-  if (deployBtn) deployBtn.onclick = (e) => { e.stopPropagation(); deployProject(p, canPublish, deployBtn, 'deploy'); };
+  if (deployBtn) deployBtn.onclick = (e) => { e.stopPropagation(); deployProject(p, canPublish, deployBtn, p.status === 'review' ? 'fix' : 'deploy'); };
+  const imp = card.querySelector('[data-act="import"]');
+  if (imp) imp.onclick = (e) => { e.stopPropagation(); importProject(p.id, p.name, imp); };
   const forget = card.querySelector('[data-act="forget"]');
   if (forget) forget.onclick = async (e) => {
     e.preventDefault(); e.stopPropagation();
@@ -1276,6 +1305,16 @@ const PROJECT_ACTIONS = {
       + 'only reaches the files and calendars Google already lets them reach. Any other web app '
       + 'settings in its manifest are replaced.',
   },
+  fix: {
+    label: 'Run it as each viewer',
+    path: 'deploy',
+    confirm: (p) => `Change how \u201c${p.name}\u201d runs?\n\n`
+      + 'Right now it runs as its owner, so everyone who opens it reads and changes your files with your access. '
+      + 'After this it opens to colgate.edu accounts only and runs as whoever opens it: each person reaches only '
+      + 'the sheets and files Google already lets them reach, so share the sheet with the people who should use the app.\n\n'
+      + 'This updates the existing deployment, so its URL stays the same. It publishes the code currently in the editor '
+      + 'as a new version; if you have unfinished edits there, finish them first.',
+  },
   embed: {
     label: 'Show it in the Foundry',
     confirm: (p) => `Let \u201c${p.name}\u201d show inside the Foundry?\n\n`
@@ -1292,7 +1331,7 @@ async function deployProject(p, canPublish, btn, action) {
   if (!confirm(PROJECT_ACTIONS[action].confirm(p))) return;
   btn.disabled = true; btn.textContent = 'Publishing\u2026';
   try {
-    const r = await fetch(`/google/projects/${encodeURIComponent(p.id)}/${action}`, { method: 'POST' });
+    const r = await fetch(`/google/projects/${encodeURIComponent(p.id)}/${PROJECT_ACTIONS[action].path || action}`, { method: 'POST' });
     const body = await r.json().catch(() => ({}));
     if (r.status === 403 && body.link_url) { location.href = body.link_url; return; }
     if (!r.ok) throw new Error(body.error || 'HTTP ' + r.status);
@@ -1316,7 +1355,10 @@ function openProject(p) {
     `<b>${esc(p.name)}</b><br>`
     + `${p.ownedByMe ? 'Yours' : 'Shared with you by ' + esc(p.owner.name || p.owner.email)}<br>`
     + `Updated ${fmtDate(p.modifiedTime)} \u00b7 version ${esc(String(p.version || ''))}<br>`
-    + `<a href="${esc(studioUrl(p))}">${p.canEdit ? 'Open in Studio' : 'Customize in Studio'}</a>`;
+    + `<a href="${esc(studioUrl(p))}">${p.canEdit ? 'Open in Studio' : 'Customize in Studio'}</a>`
+    + (p.canEdit ? ` \u00b7 <a href="#" id="mImport">Import to the gallery</a>` : '');
+  const mi = $('#mImport');
+  if (mi) mi.onclick = async (e) => { e.preventDefault(); if (await importProject(p.id, p.name)) closeModal(); };
 }
 
 /** The Studio, opened on a Google app: where it's edited, or a copy to change if you can't. */

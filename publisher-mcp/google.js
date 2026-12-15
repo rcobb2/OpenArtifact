@@ -553,7 +553,7 @@ async function canSee(token, ids) {
 }
 
 module.exports = {
-  saveHtmlToDrive, canSee, readScript, projectAsFile, scriptIdFrom,
+  saveHtmlToDrive, canSee, readScript, projectAsFile, scriptIdFrom, inspect,
   discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, fileId,
   classify, pickWebApp, GoogleError, SCRIPT_API,
 };

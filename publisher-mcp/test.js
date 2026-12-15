@@ -230,6 +230,11 @@ function startFakeGoogle() {
         }
       }
       // ---- PDF and CSV files in Drive, and a Google Form
+      if (url.pathname === `/drive/files/${PAGE_PROJECT}` && /capabilities/.test(url.searchParams.get('fields') || '')) {
+        // Erin owns and edits it; anyone else can only view it.
+        return send(200, { id: PAGE_PROJECT, name: 'Room finder', ownedByMe: tokenEmail(req) === 'erin@colgate.edu',
+          capabilities: { canEdit: tokenEmail(req) === 'erin@colgate.edu' }, owners: [{ emailAddress: 'erin@colgate.edu', displayName: 'erin' }] });
+      }
       if (url.pathname === `/drive/files/${SHEET_ID}` && /capabilities/.test(url.searchParams.get('fields') || '')) {
         return send(200, { id: SHEET_ID, name: 'Team Schedule', ownedByMe: true, capabilities: { canEdit: true },
           owners: [{ emailAddress: 'erin@colgate.edu', displayName: 'erin' }], webViewLink: 'https://docs.google.com/spreadsheets/d/s/edit' });
@@ -313,13 +318,14 @@ function startFakeGoogle() {
       const [, id, rest = ''] = m;
       if (rest === '' && req.method === 'GET') {
         if (id === BOUND_PROJECT) return send(200, { scriptId: id, title: 'Roster helper', parentId: SHEET_ID, updateTime: '2026-12-10T00:00:00Z' });
+        if (id === PAGE_PROJECT) return send(200, { scriptId: id, title: 'Room finder', updateTime: '2026-12-09T00:00:00Z' });
         return send(404, { error: { message: 'Requested entity was not found.' } });
       }
       if (rest === '/deployments' && req.method === 'GET') {
         if (!DEPLOYMENTS[id]) return send(403, { error: { message: 'The caller does not have permission' } });
         return send(200, { deployments: DEPLOYMENTS[id] });
       }
-      if (rest === '/content' && req.method === 'GET' && id === PAGE_PROJECT) {
+      if (rest === '/content' && req.method === 'GET' && (id === PAGE_PROJECT || id === BOUND_PROJECT)) {
         return send(200, { files: [
           { name: 'appsscript', type: 'JSON', source: '{"timeZone":"America/New_York"}' },
           { name: 'Code', type: 'SERVER_JS', source: 'function doGet() { return HtmlService.createHtmlOutputFromFile("index"); }\nfunction listRooms() { return []; }' },
@@ -1174,8 +1180,45 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         up.script_id === PAGE_PROJECT && up.updated === true && up.launch_url === pageUrl
         && !googleCalls.some((c) => c.method === 'POST' && c.path === '/script/projects')
         && googleCalls.some((c) => c.method === 'PUT' && c.path === `/script/projects/${PAGE_PROJECT}/deployments/dPage`), JSON.stringify(up));
+      const pagePut = googleCalls.find((c) => c.method === 'PUT' && c.path === `/script/projects/${PAGE_PROJECT}/content`);
+      const pageFiles = Object.fromEntries((pagePut ? JSON.parse(pagePut.body).files : []).map((f) => [f.name, f.source]));
+      check('it keeps the project\'s own server code and replaces only its page',
+        /function listRooms/.test(pageFiles.Code || '') && /createHtmlOutputFromFile\("index"\)/.test(pageFiles.Code)
+        && /foundry-frame-guard/.test(pageFiles.index || '') && !('FoundryData' in pageFiles)
+        && JSON.parse(pageFiles.appsscript || '{}').webapp?.executeAs === 'USER_ACCESSING', Object.keys(pageFiles).join(','));
       const reopen = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { script: PAGE_PROJECT, edit: true } }) })).json();
       check('opening it again finds the same build', reopen.id === ed.id && reopen.existing === true);
+
+      // Import: a gallery card plus a linked Studio build, for people who can edit it.
+      const importAs = (email, from) => agentAs(email, '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { ...from, import: true } }) });
+      const notEditor = await importAs('dana@colgate.edu', { script: PAGE_PROJECT });
+      check('someone who can only view a script can\'t import it', notEditor.status === 403 && /Customize/.test((await notEditor.json()).error));
+      const ir = await importAs('erin@colgate.edu', { script: PAGE_PROJECT });
+      const ib = await ir.json();
+      check('a script already published from the Studio is already in the gallery: import opens its build',
+        ir.status === 200 && ib.id === ed.id && ib.existing === true && ib.gallery_id === up.gallery_id, JSON.stringify(ib));
+      const galleryCard = (gid) => fetch(`http://localhost:${PORTS.gallery}/api/artifacts/${gid}`, { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } }).then((r) => r.json());
+      const again2 = await (await importAs('erin@colgate.edu', { script: PAGE_PROJECT })).json();
+      check('importing twice doesn\'t make a second card', again2.id === ed.id && again2.existing === true);
+
+      DEPLOYMENTS[BOUND_PROJECT] = [HEAD];
+      const br = await importAs('erin@colgate.edu', { script: BOUND_PROJECT });
+      const bb = await br.json();
+      const bc = bb.gallery_id && await galleryCard(bb.gallery_id);
+      check('importing a script inside a sheet makes a Studio build and a gallery card', br.status === 201 && bb.imported && bb.title === 'Roster helper');
+      check('the card is the importer\'s, at a Foundry address, governed by the sheet\'s sharing',
+        bc?.runtime === 'apps-script' && bc.external_id === BOUND_PROJECT && bc.owner_email === 'erin@colgate.edu' && bc.slug === 'roster-helper'
+        && bc.acl_file === SHEET_ID && bc.deploy_status === 'none' && bc.tags.includes('imported'), JSON.stringify(bc).slice(0, 300));
+      const bFromCard = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { card: bb.gallery_id } }) })).json();
+      check('"Open in Studio" on the imported card opens the linked build', bFromCard.id === bb.id && bFromCard.existing === true);
+      googleCalls.length = 0;
+      const bp = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${bb.id}/publish`, { method: 'POST', body: '{}' })).json();
+      const bput = googleCalls.find((c) => c.method === 'PUT' && c.path === `/script/projects/${BOUND_PROJECT}/content`);
+      check('publishing it deploys that same script (a first web app), keeping its code',
+        bp.script_id === BOUND_PROJECT && /\/exec$/.test(bp.launch_url || '') && /listRooms/.test(bput?.body || '')
+        && !googleCalls.some((c) => c.method === 'POST' && c.path === '/script/projects'), JSON.stringify(bp));
+      const bc2 = await galleryCard(bp.gallery_id);
+      check('and the card goes live at the same address', bc2.launch_url === bp.launch_url && bc2.slug === 'roster-helper' && bc2.frameable === false, JSON.stringify(bc2).slice(0, 300));
       const snap = await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/save`, { method: 'POST', body: '{"confirm_data":true}' });
       check('a live app can\'t be overwritten by a snapshot save', snap.status === 409);
 
@@ -1241,7 +1284,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('with it, the app is served in the opaque sandbox', page.status === 200 && /sandbox allow-scripts/.test(page.headers['content-security-policy'] || ''));
       const other = await hostGet(G_HOST('budget-app'), '/', { Cookie: cookie });
       check('(Google apps redirect regardless)', other.status === 302);
-      const reuse = await hostGet(G_HOST('hello'), back.pathname + back.search.replace(/t=[^&]+/, 't=' + encodeURIComponent(back.searchParams.get('t').replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')))));
+      const reuse = await hostGet(G_HOST('hello'), back.pathname + back.search.replace(/t=[^&]+/, 't=' + encodeURIComponent(back.searchParams.get('t').replace(/(\.[A-Za-z0-9_-]{10})(.)/, (_, a, c) => a + (c === 'A' ? 'B' : 'A')))));
       check('a tampered ticket is refused', reuse.status === 400);
       const missing = await hostGet(G_HOST('nope'), '/');
       check('an unknown short name is a 404', missing.status === 404);
