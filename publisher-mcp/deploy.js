@@ -79,17 +79,30 @@ async function api(accessToken, method, path, body) {
   });
   const json = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const msg = json.error?.message || `HTTP ${resp.status}`;
-    // The commonest first-run failure, and the error text alone doesn't say so.
-    if (/not been used|disabled|PERMISSION_DENIED/i.test(msg)) {
-      throw new Error(
-        `${msg}\n\nMost likely the user has not turned on "Google Apps Script API" at `
-        + 'https://script.google.com/home/usersettings. That is a per-user setting with no '
-        + 'admin override, and the API fails opaquely without it.');
-    }
-    throw new Error(msg);
+    throw new Error(explainScriptError(json.error?.message || `HTTP ${resp.status}`, method));
   }
   return json;
+}
+
+/**
+ * Google's message, first and unchanged, with what it usually means. Each
+ * refusal has its own cause, so only add a hint the wording points to.
+ */
+function explainScriptError(msg, method = 'GET') {
+  // The person's own switch: Google's text names it and links to it.
+  if (/User has not enabled the Apps Script API/i.test(msg)) return msg;
+  // The Foundry's Google Cloud project, not the person: an admin fixes it once for everyone.
+  if (/has not been used in project|it is disabled|SERVICE_DISABLED/i.test(msg)) {
+    return `${msg}\n\nThis is the Foundry's own Google Cloud project, not your account: a Foundry admin needs to `
+      + 'enable the Apps Script API there.';
+  }
+  if (/caller does not have permission|PERMISSION_DENIED|insufficient permission/i.test(msg)) {
+    return `${msg}\n\nGoogle refused this for your account. Usually that means you can view this script but not `
+      + (method === 'GET' ? 'open it this way' : 'edit it')
+      + ' (ask its owner to make you an editor), or a Colgate Workspace setting limits what apps may do with '
+      + 'Apps Script for you.';
+  }
+  return msg;
 }
 
 /**
@@ -340,7 +353,7 @@ async function updateScriptPage({ accessToken, scriptId, launchUrl = '', page, h
 }
 
 module.exports = {
-  updateScriptPage,
+  updateScriptPage, explainScriptError,
   deployAppsScript, deployExistingProject, enableEmbedding, toScriptFiles, fromScriptFiles,
   assertSafeManifest,
 };

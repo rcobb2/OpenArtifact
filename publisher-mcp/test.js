@@ -1212,6 +1212,39 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const reopen = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { script: PAGE_PROJECT, edit: true } }) })).json();
       check('opening it again finds the same build', reopen.id === ed.id && reopen.existing === true);
 
+      // A build opened before pages were recorded: publishing finds the page, never replaces the project.
+      const edFile = path.join(tmp, 'mcp-agent', 'studio', `${ed.id}.json`);
+      const edJson = JSON.parse(fs.readFileSync(edFile, 'utf8'));
+      delete edJson.origin.page;
+      fs.writeFileSync(edFile, JSON.stringify(edJson));
+      googleCalls.length = 0;
+      const legacy = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${ed.id}/publish`, { method: 'POST', body: '{}' })).json();
+      const lput = googleCalls.find((c) => c.method === 'PUT' && c.path === `/script/projects/${PAGE_PROJECT}/content`);
+      const lfiles = Object.fromEntries((lput ? JSON.parse(lput.body).files : []).map((f) => [f.name, f.source]));
+      check('an older build still keeps the script\'s own code when published',
+        legacy.script_id === PAGE_PROJECT && /function listRooms/.test(lfiles.Code || '') && /foundry-frame-guard/.test(lfiles.index || '')
+        && JSON.parse(fs.readFileSync(edFile, 'utf8')).origin.page === 'index.html', JSON.stringify(legacy));
+
+      // Someone who can only view the script is told so before anything is sent to Google.
+      const fv = await (await agentAs('fay@colgate.edu', '/studio/api/projects', { method: 'POST',
+        body: JSON.stringify({ from: { script: PAGE_PROJECT, edit: true, launch_url: pageUrl } }) })).json();
+      await agentAs('fay@colgate.edu', `/studio/api/projects/${fv.id}`); // exists
+      googleCalls.length = 0;
+      const fr = await agentAs('fay@colgate.edu', `/studio/api/projects/${fv.id}/publish`, { method: 'POST', body: '{}' });
+      const fb = await fr.json();
+      check('publishing a script you can only view says so, and changes nothing',
+        fr.status === 403 && /view .* but not edit/.test(fb.error) && !googleCalls.some((c) => c.method === 'PUT'), JSON.stringify(fb));
+
+      const { explainScriptError } = require('./deploy.js');
+      check('a permission refusal is not blamed on the Apps Script API switch',
+        !/usersettings/.test(explainScriptError('The caller does not have permission', 'PUT'))
+        && /but not edit it/.test(explainScriptError('The caller does not have permission', 'PUT')));
+      check('Google\'s own "turn on the API" message is passed on as it is',
+        explainScriptError('User has not enabled the Apps Script API. Enable it by visiting https://script.google.com/home/usersettings then retry.')
+          .endsWith('then retry.'));
+      check('a disabled API in the Foundry\'s cloud project is put on the admin',
+        /Foundry admin/.test(explainScriptError('Apps Script API has not been used in project 123 before or it is disabled.')));
+
       // Import: a gallery card plus a linked Studio build, for people who can edit it.
       const importAs = (email, from) => agentAs(email, '/studio/api/projects', { method: 'POST', body: JSON.stringify({ from: { ...from, import: true } }) });
       const notEditor = await importAs('dana@colgate.edu', { script: PAGE_PROJECT });
@@ -1219,7 +1252,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       const ir = await importAs('erin@colgate.edu', { script: PAGE_PROJECT });
       const ib = await ir.json();
       check('a script already published from the Studio is already in the gallery: import opens its build',
-        ir.status === 200 && ib.id === ed.id && ib.existing === true && ib.gallery_id === up.gallery_id, JSON.stringify(ib));
+        ir.status === 200 && ib.id === ed.id && ib.existing === true && ib.gallery_id === legacy.gallery_id, JSON.stringify(ib));
       const galleryCard = (gid) => fetch(`http://localhost:${PORTS.gallery}/api/artifacts/${gid}`, { headers: { Authorization: `Bearer ${GALLERY_TOKEN}` } }).then((r) => r.json());
       const again2 = await (await importAs('erin@colgate.edu', { script: PAGE_PROJECT })).json();
       check('importing twice doesn\'t make a second card', again2.id === ed.id && again2.existing === true);

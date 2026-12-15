@@ -1837,6 +1837,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         try {
           file = await drive.save(email, { fileId: project.drive_file?.id, name: `${project.title}.html`, html });
         } catch (e) {
+          console.error(`studio save failed ${email} project=${project.id}: ${e.message}`);
           return json(res, 502, { error: `Could not save to your Drive: ${e.message}` });
         }
       }
@@ -1874,7 +1875,33 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
 
       const built = buildAppsScript(project, v);
       // A project made outside the Studio keeps its own code: only its page changes.
-      const own = project.origin?.page && project.app?.script_id === project.origin.script;
+      const own = Boolean(project.origin?.script) && project.app?.script_id === project.origin.script;
+      if (own) {
+        // Ask Google first: can this person edit it, and does how it runs fit this app?
+        let card = null;
+        try { card = (await google?.inspectScript?.(email, project.app.script_id))?.card || null; } catch { /* the publish reports it */ }
+        if (card && !card.canEdit) {
+          return json(res, 403, { error: `You can view \u201c${card.name}\u201d in Google but not edit it, so it can\u2019t be published from here. `
+            + `Ask ${card.owner?.email || 'its owner'} to make you an editor, or use Customize to publish your own copy.` });
+        }
+        if (card && built.asOwner && card.executeAs && card.executeAs !== 'USER_DEPLOYING') {
+          return json(res, 409, { error: 'This app shows each person only their own rows, which needs it to run as you so the sheet '
+            + 'can stay private, but it is deployed to run as each viewer. In the Apps Script editor, choose Deploy \u2192 Manage '
+            + 'deployments \u2192 edit \u2192 Execute as: Me, then publish again.' });
+        }
+        // Builds opened before pages were recorded: find it now, never replace the whole project.
+        if (!project.origin.page) {
+          let files = null;
+          try { files = await google.readScript(email, project.app.script_id); } catch (e) {
+            console.error(`studio publish ${email} project=${project.id}: reading the script failed: ${e.message}`);
+            return json(res, 502, { error: `Could not read the script from Google: ${e.message}` });
+          }
+          const page = files && (files['index.html'] !== undefined ? 'index.html' : Object.keys(files).find((n) => n.endsWith('.html')));
+          if (!page) return json(res, 400, { error: 'The script has no HTML page to update.' });
+          project.origin.page = page;
+          save(project);
+        }
+      }
       let result;
       try {
         result = own
@@ -1888,8 +1915,10 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
             previous: project.app ? { scriptId: project.app.script_id, launchUrl: project.app.launch_url } : null,
           });
       } catch (e) {
+        console.error(`studio publish failed ${email} project=${project.id} script=${project.app?.script_id || 'new'}: ${e.message}`);
         return json(res, 502, { error: e.message });
       }
+      console.log(`studio published ${email} project=${project.id} script=${result.scriptId} version=${result.versionNumber}${own ? ' (page only)' : ''}`);
       // One card per build: the live app replaces any snapshot saved earlier.
       if (project.gallery_id) await gallery.remove(project.gallery_id);
       const card = await gallery.publish({
