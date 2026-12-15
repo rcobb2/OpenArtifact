@@ -320,7 +320,14 @@ async function enableEmbedding({ accessToken, scriptId, launchUrl, origin = FOUN
  * deployment stay, so the URL people have keeps working.
  */
 const ALLOWALL = /setXFrameOptionsMode\s*\(\s*HtmlService\.XFrameOptionsMode\.ALLOWALL\s*\)/;
-async function updateScriptPage({ accessToken, scriptId, launchUrl = '', page, html, extraFiles = {}, scopes = [], sheets = false, rowAccess = false }) {
+async function updateScriptPage({ accessToken, scriptId, launchUrl = '', ...page }) {
+  const { files, asOwner, server, scopes } = await pageFiles(accessToken, scriptId, page);
+  const result = await deployAppsScript({ accessToken, title: '', files, previous: { scriptId, launchUrl }, allowOwner: asOwner });
+  return { ...result, frameable: ALLOWALL.test(server), scopes };
+}
+
+/** The project's files as they are in the editor, with the Studio's page (and data helpers) in. */
+async function pageFiles(accessToken, scriptId, { page, html, extraFiles = {}, scopes = [], sheets = false, rowAccess = false }) {
   const { files: current = [] } = await api(accessToken, 'GET', `/projects/${scriptId}/content`);
   const files = fromScriptFiles(current);
   if (!(page in files)) throw new Error(`The project no longer has ${page}; was it renamed in the editor?`);
@@ -348,12 +355,34 @@ async function updateScriptPage({ accessToken, scriptId, launchUrl = '', page, h
   files['appsscript.json'] = JSON.stringify(manifest, null, 2);
   const server = Object.entries(files).filter(([n]) => n.endsWith('.gs')).map(([, v]) => v).join('\n');
   if (!/function\s+doGet\s*\(/.test(server)) throw new Error('The project has no doGet() function, so it cannot run as a web app.');
-  const result = await deployAppsScript({ accessToken, title: '', files, previous: { scriptId, launchUrl }, allowOwner: asOwner });
-  return { ...result, frameable: ALLOWALL.test(server), scopes: manifest.oauthScopes || scopes };
+  return { files, asOwner, server, scopes: manifest.oauthScopes || scopes };
+}
+
+/**
+ * Try a version in Google before it goes live: save the files as the
+ * project's current code (what the editor shows) without making a version or
+ * touching any deployment, and return the test URL, which runs the current
+ * code and opens only for the project's editors. The live URL keeps serving
+ * the deployed version.
+ */
+async function testScript({ accessToken, scriptId, files, allowOwner = false }) {
+  assertSafeManifest(files, { allowOwner });
+  await api(accessToken, 'PUT', `/projects/${scriptId}/content`, { files: toScriptFiles(files) });
+  const { deployments = [] } = await api(accessToken, 'GET', `/projects/${scriptId}/deployments`);
+  const head = deployments.find((d) => !d.deploymentConfig?.versionNumber);
+  const url = (head && webAppUrl(head)) || (head ? `https://script.google.com/a/macros/colgate.edu/s/${head.deploymentId}/dev` : '');
+  if (!url) throw new Error('Google gave this project no test URL. Open it in the Apps Script editor and use Deploy \u2192 Test deployments.');
+  return { testUrl: url };
+}
+
+/** testScript for a project made outside the Studio: only its page (and data helpers) change. */
+async function testScriptPage({ accessToken, scriptId, ...page }) {
+  const { files, asOwner } = await pageFiles(accessToken, scriptId, page);
+  return testScript({ accessToken, scriptId, files, allowOwner: asOwner });
 }
 
 module.exports = {
-  updateScriptPage, explainScriptError,
+  updateScriptPage, explainScriptError, testScript, testScriptPage,
   deployAppsScript, deployExistingProject, enableEmbedding, toScriptFiles, fromScriptFiles,
   assertSafeManifest,
 };

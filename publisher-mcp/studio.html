@@ -275,6 +275,7 @@ document.documentElement.dataset.theme = localStorage.getItem('foundry-theme')
       <button class="btn ghost" id="reloadBtn" title="Reload the preview">⟳</button>
       <button class="btn ghost" id="wideBtn" title="Hide the chat">⛶</button>
       <button class="btn" id="shareBtn" disabled title="Publish first, then share it through Google">Share</button>
+      <button class="btn" id="testBtn" hidden title="Run this version in Google, with the script's real server code, without changing the live app">Test in Google &#8599;</button>
       <button class="btn primary" id="publishBtn" disabled aria-haspopup="true">Publish &#9662;</button>
     </div>
     <div class="pubmenu" id="pubMenu" hidden>
@@ -455,6 +456,9 @@ function selectVersion(v) {
   const app = S.project.app;
   $('#publishBtn').disabled = !v || !v.check?.ok || S.busy;
   $('#publishBtn').textContent = (S.project.gallery_id ? 'Update' : 'Publish') + ' \u25be';
+  // Once it is a Google app, any version can be tried there before it goes live.
+  $('#testBtn').hidden = !app;
+  $('#testBtn').disabled = !v || !v.check?.ok || S.busy;
   renderShare();
   $('#livebar').classList.toggle('on', Boolean(app));
   $('#livebar').innerHTML = app
@@ -1008,13 +1012,42 @@ async function saveSnapshot() {
   }
 }
 
+/**
+ * Save this version as the script's current code (not deployed) and open its
+ * test URL: the real server functions run, only editors can open it, and the
+ * live app keeps serving the published version.
+ */
+async function testInGoogle() {
+  if (!S.version) return;
+  // Open the tab now, while the click still counts, then point it at the test URL.
+  const tab = window.open('', '_blank');
+  $('#testBtn').disabled = true;
+  $('#testBtn').textContent = 'Saving to Google\u2026';
+  try {
+    const r = await post(`/studio/api/projects/${S.project.id}/test`, { version: S.version.n });
+    if (tab) tab.location = r.test_url; else window.open(r.test_url, '_blank');
+    toast(`Version ${r.version} is running at the script\u2019s test address (only editors can open it). `
+      + `The live app still shows version ${r.live_version}; publish when it works.`);
+  } catch (err) {
+    if (tab) tab.close();
+    toast(esc(err.message) + (err.data?.link_url ? ` <a href="${esc(err.data.link_url)}">Allow it \u2192</a>` : '')
+      + (err.data?.errors ? '<br>' + err.data.errors.map(esc).join('<br>') : ''), true);
+  } finally {
+    $('#testBtn').textContent = 'Test in Google \u2197';
+    selectVersion(S.version);
+  }
+}
+$('#testBtn').onclick = testInGoogle;
+
 async function publishApp() {
   if (!S.version) return;
   const sets = S.project.datasets || [];
   const update = Boolean(S.project.app);
   if (!confirm((update ? 'Update the live Google app to this version?\n\n' : 'Publish this as a Google app?\n\n')
-    + 'It runs on Google Apps Script as whoever opens it, restricted to colgate.edu.'
-    + (sets.length ? ` It reads ${sets.map((d) => `\u201c${d.source}\u201d`).join(', ')} live, so each person sees only what the sheet\u2019s own Google sharing allows. No copy of the data goes into the gallery.` : '')
+ + (sets.some((d) => d.access)
+      ? 'It runs on Google Apps Script as you, restricted to colgate.edu, and sends each person only their own rows, so the sheet can stay private.'
+      : 'It runs on Google Apps Script as whoever opens it, restricted to colgate.edu.')
+    + (sets.length && !sets.some((d) => d.access) ? ` It reads ${sets.map((d) => `\u201c${d.source}\u201d`).join(', ')} live, so each person sees only what the sheet\u2019s own Google sharing allows. No copy of the data goes into the gallery.` : '')
     + (/foundry\.saveSheet\s*\(/.test(S.version.html) ? ' Its export button saves new Sheets to the viewer\u2019s own Drive (only files it creates).' : '')
     + (S.project.gallery_id && !update ? '\n\nIt replaces the snapshot in the gallery.' : '')
     + '\n\nFirst-time viewers approve its Google permissions once.')) return;

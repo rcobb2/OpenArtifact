@@ -26,7 +26,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const { tokenStore } = require('./tokens.js');
 const { verifyDexToken } = require('./identity.js');
-const { deployAppsScript, deployExistingProject, enableEmbedding, updateScriptPage } = require('./deploy.js');
+const { deployAppsScript, deployExistingProject, enableEmbedding, updateScriptPage, testScript, testScriptPage } = require('./deploy.js');
 const {
   discoverProjects, searchDrive, listFolder, readAnyFile, findForms, readDoc, readSheet, readSheetData, readSlides, saveHtmlToDrive, canSee, readScript, projectAsFile, scriptIdFrom, inspect: inspectProject, GoogleError,
 } = require('./google.js');
@@ -747,6 +747,16 @@ const handleStudio = createStudio({
       const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
       if (!token) throw new Error('Your Google account is not linked. Connect it from the gallery, then publish again.');
       return deployAppsScript({ accessToken: token, title, files, parentId, previous, allowOwner });
+    },
+    async test(email, args) {
+      const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
+      if (!token) throw new Error('Your Google account is not linked. Connect it from the gallery, then try again.');
+      return testScript({ accessToken: token, ...args });
+    },
+    async testPage(email, args) {
+      const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });
+      if (!token) throw new Error('Your Google account is not linked. Connect it from the gallery, then try again.');
+      return testScriptPage({ accessToken: token, ...args });
     },
     async updatePage(email, args) {
       const token = await tokenStore.getGoogleAccessToken(email, { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET });

@@ -1235,6 +1235,24 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
         legacy.script_id === PAGE_PROJECT && /function listRooms/.test(lfiles.Code || '') && /foundry-frame-guard/.test(lfiles.index || '')
         && JSON.parse(fs.readFileSync(edFile, 'utf8')).origin.page === 'index.html', JSON.stringify(legacy));
 
+      // Test in Google: the version runs at the script's test URL; nothing is versioned or deployed.
+      googleCalls.length = 0;
+      const tr = await agentAs('erin@colgate.edu', `/studio/api/projects/${ed.id}/test`, { method: 'POST', body: '{}' });
+      const tb = await tr.json();
+      const tput = googleCalls.find((c) => c.method === 'PUT' && c.path === `/script/projects/${PAGE_PROJECT}/content`);
+      check('"Test in Google" saves the page into the script and returns its test URL',
+        tr.status === 200 && /\/dev$/.test(tb.test_url || '') && /function listRooms/.test(tput?.body || ''), JSON.stringify(tb));
+      check('without making a version or touching a deployment, so the live app is unchanged',
+        !googleCalls.some((c) => c.method === 'POST' && /\/versions$|\/deployments$/.test(c.path))
+        && !googleCalls.some((c) => c.method === 'PUT' && /\/deployments\//.test(c.path)));
+      const edView = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${ed.id}`)).json();
+      check('the preview stands in for the script\'s server calls instead of crashing',
+        /id="foundry-preview-run"/.test(edView.versions[0].html) && /Test in Google/.test(edView.versions[0].html));
+      const { id: noApp } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
+      await studioTurn('erin@colgate.edu', noApp, 'tweak: a page', PORTS.agentMcp);
+      const na = await agentAs('erin@colgate.edu', `/studio/api/projects/${noApp}/test`, { method: 'POST', body: '{}' });
+      check('a build that was never published is asked to publish once first', na.status === 409);
+
       // Someone who can only view the script is told so before anything is sent to Google.
       const fv = await (await agentAs('fay@colgate.edu', '/studio/api/projects', { method: 'POST',
         body: JSON.stringify({ from: { script: PAGE_PROJECT, edit: true, launch_url: pageUrl } }) })).json();
@@ -1538,6 +1556,11 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('the page has no rows in it and knows it runs as its owner',
         !/id="foundry-data-/.test(files.index || 'id="foundry-data-') && /<meta name="foundry-run-as" content="owner">/.test(files.index));
 
+      googleCalls.length = 0;
+      const rt = await (await agentAs('erin@colgate.edu', `/studio/api/projects/${id}/test`, { method: 'POST', body: '{}' })).json();
+      const rtPut = googleCalls.find((c) => c.method === 'PUT' && c.path.endsWith('/content'));
+      check('a Studio-made app can be tested in Google too, with the same owner-run code',
+        /\/dev$/.test(rt.test_url || '') && /function rowsFor_/.test(rtPut?.body || '') && !googleCalls.some((c) => c.path.endsWith('/versions')), JSON.stringify(rt));
       const { assertSafeManifest } = require('./deploy.js');
       const asOwner = { 'appsscript.json': JSON.stringify({ webapp: { access: 'DOMAIN', executeAs: 'USER_DEPLOYING' } }) };
       let threw = '';
