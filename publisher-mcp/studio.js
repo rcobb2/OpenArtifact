@@ -445,6 +445,17 @@ const networkStatus = (project) => (project.network || []).map((host) => {
   return { host, status: NET.approved.includes(host) ? 'approved' : r?.status || 'pending', note: r?.note || '' };
 });
 
+/**
+ * Who the model is working for. The model may run under a service account
+ * whose own identity (an account email, personal instructions) shows up in its
+ * context; without this it takes that for the person.
+ */
+const personNote = (project) => `Who you are working for: ${project.owner}, signed in to the Colgate App Foundry. This build and
+everything in it belong to them. Any other account, email address, name or personal instructions you see in your
+environment belong to the service that runs you, not to this person: never use them, never mention them, and never
+suggest the app belongs to another account.${project.view_as && project.view_as !== project.owner
+  ? ` The preview currently shows the app as ${project.view_as} would see it ("View as").` : ''}`;
+
 /** What the agent is told about outside servers this turn. */
 const networkNote = () => `Outside servers: the app can't send requests (fetch, XMLHttpRequest, WebSocket) to any server
 except ones a Foundry admin approved. Approved now: ${NET.approved.length ? NET.approved.join(', ') : 'none'}.
@@ -641,7 +652,7 @@ function titleFrom(html, fallback) {
  * grow with every version.
  */
 function buildMessages(project, prompt, atts = []) {
-  const msgs = [{ role: 'system', content: `${SYSTEM_PROMPT}\n\n${networkNote()}` }];
+  const msgs = [{ role: 'system', content: `${SYSTEM_PROMPT}\n\n${personNote(project)}\n\n${networkNote()}` }];
   for (const m of project.messages.slice(-12)) msgs.push({ role: m.role, content: m.content });
   const current = project.versions.at(-1);
   const text = (current
@@ -1580,7 +1591,7 @@ function createStudio({ json, readBody, gallery, studioPage, google, mcpBase, ap
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(MODEL_KEY ? { Authorization: `Bearer ${MODEL_KEY}` } : {}) },
         body: JSON.stringify({
-          build_id: project.id, prompt: prompt + note + describeAttachments(atts), model: pick.model, system: `${AGENT_PROMPT}\n\n${networkNote()}`,
+          build_id: project.id, prompt: prompt + note + describeAttachments(atts), model: pick.model, system: `${AGENT_PROMPT}\n\n${personNote(project)}\n\n${networkNote()}`,
           files: atts.map((a) => ({ uri: attachmentDataUrl(project, a), name: a.name })),
           mcp_url: `${mcpBase}/${ticket}?tools=${TOOLS_VERSION}`,
         }),

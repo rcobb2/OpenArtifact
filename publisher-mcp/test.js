@@ -952,6 +952,7 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       check('the prose is separated from the code', t.done?.message === 'Built a hello page.');
       check('the model gets the Foundry rules as the system prompt',
         /Foundry Studio/.test(modelRequests.at(-1).messages[0].content));
+      check('in chat mode too, the model is told who it works for', /Who you are working for: gina@colgate\.edu/.test(modelRequests.at(-1).messages[0].content));
     }
     {
       const t = await studioTurn('gina@colgate.edu', studioId, 'Make it bigger');
@@ -1503,6 +1504,8 @@ const textOf = (r) => r.body?.result?.content?.[0]?.text || '';
       });
       const { id } = await (await agentAs('erin@colgate.edu', '/studio/api/projects', { method: 'POST', body: '{"prompt":"x"}' })).json();
       const t1 = await studioTurn('erin@colgate.edu', id, 'tweak: a hello page', PORTS.agentMcp);
+      check('the model is told who it works for, and to ignore its own account',
+        /Who you are working for: erin@colgate\.edu/.test(harnessTurns.at(-1).system || '') && /belong to the service that runs you/.test(harnessTurns.at(-1).system));
       check('a first build goes to the strong model', harnessTurns.at(-1).model === 'anthropic/smart' && t1.done?.model === 'anthropic/smart', harnessTurns.at(-1).model);
       check('and the browser is told which and why', t1.events.some((e) => e.event === 'model' && e.data.why === 'first build'));
       await studioTurn('erin@colgate.edu', id, 'tweak: make the title blue', PORTS.agentMcp);
